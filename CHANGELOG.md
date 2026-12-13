@@ -19,6 +19,18 @@ security-relevant.
 
 ## [Unreleased]
 
+### Security
+
+- **Built with Go 1.26.12**, which fixes five reachable standard-library advisories (`net/http`
+  GO-2026-7051, -7049, -7037; `net/http/httputil` -7052; `mime/multipart` -7039) — and
+  `golang.org/x/net` 0.61.0 → 0.64.0 (an indirect dependency, through gobgp's gRPC server), which
+  carries the `x/net/http2` and IDNA side of two of them, with the `golang.org/x/crypto`, `sys` and
+  `text` releases it requires. No code change; the toolchain floor in `engine/go.mod` moves from
+  1.26.11 to 1.26.12. The govulncheck gate caught them on the first CI run after their
+  publication. With them fixed it reports no reachable advisory, and GO-2026-4736 (gobgp
+  NEXT_HOP), accepted in 1.9.0, leaves the gate's allowlist: the Go vulnerability database now
+  records gobgp v4.4.0 as its fix, and the engine builds against v4.10.0.
+
 ### Fixed
 
 - **edge:** if you run the withdraw loop the anycast guide carried in 1.8.0 and 1.9.0, replace it
