@@ -15,21 +15,21 @@
     /* the attack page is Attacks' own: the section stays lit on it, but it is
        a page you open, not a tab */
     { id: "attacks", key: "nav.attacks", icon: "activity", views: ["attacks"], pages: ["attack"], count: "attacks" },
-    { id: "mitigation", key: "nav.bans", icon: "ban", views: ["bans", "nodes"], count: "bans" },
+    /* one page: what is in effect, the manual mitigation, the packet filters
+       and the history are all on it */
+    { id: "mitigation", key: "nav.bans", icon: "ban", views: ["bans"], count: "bans" },
     { id: "hosts", key: "nav.hosts", icon: "server", views: ["hosts"] },
     { id: "traffic", key: "nav.traffic", icon: "chart", views: ["traffic"] },
     { id: "edge", key: "nav.edge", icon: "globe", views: ["edge", "edgenodes"] },
     { id: "settings", key: "nav.settings", icon: "settings", views: ["settings", "hostgroups"], gear: true }
   ];
   /* a view's tab label, where its section has tabs */
-  var TAB_KEY = { bans: "tab.bans", nodes: "nav.nodes", edge: "nav.edge", edgenodes: "nav.edgenodes", settings: "tab.settings", hostgroups: "nav.hostgroups" };
-  /* Views a deployment may not have. Packet filters show only when /status
-     reports nodes_total > 0 — most deployments have no managed scrubbing nodes
-     and must not carry a permanently-empty tab; the edge zones and their
-     request filters only where edge nodes front zones (edge_nodes_total). A
-     section whose views are all gated off leaves the bar. */
+  var TAB_KEY = { edge: "nav.edge", edgenodes: "nav.edgenodes", settings: "tab.settings", hostgroups: "nav.hostgroups" };
+  /* Views a deployment may not have: the edge zones and their request filters
+     only where edge nodes front zones (edge_nodes_total) — a deployment
+     without them must not carry a permanently-empty section. A section whose
+     views are all gated off leaves the bar. */
   var VIEW_GATE = {
-    nodes: function (s) { return s.nodes_total > 0; },
     edge: function (s) { return s.edge_nodes_total > 0; },
     edgenodes: function (s) { return s.edge_nodes_total > 0; }
   };
@@ -38,6 +38,10 @@
   var WINDOW = 60;
   /* the Overview's inbound chart: fifteen minutes of 3s polls */
   var OV_WINDOW = 300;
+  /* the Hosts table's chart: fifteen minutes in thirty-second buckets */
+  var HOST_BUCKET_MS = 30000, HOST_BUCKETS = 30;
+  /* the Hosts table shows this many rows, and this many more per click */
+  var HOST_PAGE = 50;
 
   /* The Edge view's tenant filter survives a reload of the page but not the
      browser session: it narrows what an operator is LOOKING at, and a filter
@@ -56,7 +60,12 @@
     /* the tab each section was left on */
     lastTab: {},
     moreOpen: false,
+    /* the Hosts table: direction, the unit it is ranked and drawn in, the
+       search, and how many rows it shows */
     hostDir: "incoming",
+    hostMetric: "pps",
+    hostQ: "",
+    hostShown: HOST_PAGE,
     filters: { scope: "", dir: "", type: "", group: "", prot: "", q: "" },
     /* the attack page: which attack (K.atk.key), and the unit of its chart —
        null is the attack's own metric, until the operator picks another */
@@ -67,7 +76,9 @@
       ovIn: [], ovInPps: [], ovT: [], ovHot: [],
       /* per attack: fifteen minutes of timestamped samples of its own rates,
          for the Attacks cards and the attack page (see trackAttacks) */
-      atk: {} },
+      atk: {},
+      /* per host: fifteen minutes of its traffic in buckets (see trackHosts) */
+      hostHist: {}, hostBucketMs: HOST_BUCKET_MS, hostBuckets: HOST_BUCKETS },
     /* the Overview chart's unit: "bps" or "pps" */
     ovUnit: "bps",
     traffic: { key: null, available: false, points: [], loading: false, fetchedAt: 0 },
@@ -137,7 +148,38 @@
       if (!b.hostMbps[host.target]) b.hostMbps[host.target] = [];
       push(b.hostMbps[host.target], host.rates.mbps);
     });
-    if (at) trackAttacks(at);
+    if (at) { trackAttacks(at); trackHosts(at, hostsData); }
+  }
+  /* Per host, fifteen minutes of its own traffic in thirty-second buckets,
+     both directions and the three totals: what the Hosts table draws and
+     ranks by. A bucket is the mean of the polls that fell in it and says
+     whether the host was attacked, per direction, in any of them; a gap in
+     the polls is a missing bucket, not a zero. A host absent from the
+     snapshots for the whole window is forgotten. */
+  function trackHosts(at, hostsData) {
+    var hist = state.buf.hostHist, slot = Math.floor(at / HOST_BUCKET_MS), hot = {};
+    /* the newest bucket is the last poll's, so the chart's right edge does
+       not step a slot ahead of the data between two polls */
+    state.buf.hostSlot = slot;
+    API.getAttacks().active.forEach(function (a) {
+      if (a.scope !== "group") hot[a.target + (a.direction === "outgoing" ? "|out" : "|in")] = true;
+    });
+    hostsData.forEach(function (x) {
+      var e = hist[x.target] || (hist[x.target] = { slot: slot, n: 0, sum: [0, 0, 0, 0, 0, 0], hotIn: false, hotOut: false, done: [] });
+      if (e.slot !== slot) { closeBucket(e); e.slot = slot; }
+      var r = x.rates || {}, o = x.out_rates || {};
+      e.sum[0] += r.pps || 0; e.sum[1] += r.mbps || 0; e.sum[2] += r.flows_per_sec || 0;
+      e.sum[3] += o.pps || 0; e.sum[4] += o.mbps || 0; e.sum[5] += o.flows_per_sec || 0;
+      e.n++;
+      if (hot[x.target + "|in"]) e.hotIn = true;
+      if (hot[x.target + "|out"]) e.hotOut = true;
+    });
+    Object.keys(hist).forEach(function (k) { if (slot - hist[k].slot >= HOST_BUCKETS) delete hist[k]; });
+  }
+  function closeBucket(e) {
+    if (e.n) e.done.push({ slot: e.slot, v: e.sum.map(function (s) { return s / e.n; }), hotIn: e.hotIn, hotOut: e.hotOut });
+    if (e.done.length > HOST_BUCKETS) e.done.shift();
+    e.n = 0; e.sum = [0, 0, 0, 0, 0, 0]; e.hotIn = false; e.hotOut = false;
   }
   /* Per attack (K.atk.key), fifteen minutes of timestamped samples of its own
      rates: what the Attacks cards and the attack page draw. The engine re-reads
@@ -477,7 +519,17 @@
     setTheme: function (pref) { Theme.set(pref); },
     setFilter: function (k, v) { state.filters[k] = v; renderView(); },
     resetFilters: function () { state.filters = { scope: "", dir: "", type: "", group: "", prot: "", q: "" }; renderView(); },
+    /* Attacks, opened on a filter: Mitigation's "not protected yet" line */
+    showAttacks: function (f) {
+      state.filters = { scope: "", dir: "", type: "", group: "", prot: "", q: "" };
+      for (var k in f) state.filters[k] = f[k];
+      actions.setSection("attacks");
+    },
     setHostDir: function (d) { state.hostDir = d; renderView(); },
+    setHostMetric: function (m) { state.hostMetric = m; renderView(); },
+    /* a new search starts from the first page again */
+    setHostQuery: function (q) { state.hostQ = q; state.hostShown = HOST_PAGE; renderView(); },
+    moreHosts: function () { state.hostShown += HOST_PAGE; renderView(); },
     setOvUnit: function (u) { state.ovUnit = u; renderView(); },
     toggleHost: function (ip) { if (state.expanded.has(ip)) state.expanded.delete(ip); else state.expanded.add(ip); renderView(); },
     loadTraffic: function (key) {
@@ -507,7 +559,7 @@
         n.loading = false; n.fetchedAt = Date.now();
         n.ok = r.ok; n.forbidden = !!r.forbidden;
         n.total = r.total; n.staleAfter = r.staleAfter; n.list = r.nodes;
-        if (state.view === "nodes") renderView();
+        if (state.view === "bans") renderView();
       });
     },
     /* edge zones status — the nodes' last windows merged; 10s freshness, the
@@ -673,26 +725,30 @@
       document.getElementById("main").scrollTop = 0;
     },
     setAtkMetric: function (m) { state.atkMetric = m; renderView(); },
-    withdraw: function (anchor, target) {
-      K.confirm(anchor, { title: I.t("ac.withdraw"), text: I.t("ac.withdraw.confirm", { t: target }), danger: true, confirmLabel: I.t("ac.withdraw"),
-        onConfirm: function () { API.unban(target).then(function (r) { K.toast(r.ok ? I.t("ac.withdraw.ok") : I.t("reject.label"), r.ok ? "ok" : "err"); poll(); }); } });
+    /* Withdraw what is in effect for an address. The confirm says what goes:
+       a BGP announcement, or the rules in this machine's kernel. `done` runs
+       once the engine has taken it. */
+    withdraw: function (anchor, target, method, done) {
+      K.confirm(anchor, { title: I.t("ac.withdraw"), text: I.t(method === "dataplane" ? "mi.withdraw.xdp" : "ac.withdraw.confirm", { t: target }), danger: true, confirmLabel: I.t("ac.withdraw"),
+        onConfirm: function () { API.unban(target).then(function (r) {
+          K.toast(r.ok ? I.t("ac.withdraw.ok") : I.t("reject.label"), r.ok ? "ok" : "err");
+          if (r.ok && done) done();
+          poll();
+        }); } });
     },
-    ban: function (ip) {
+    /* A manual ban: the address's group ladder, from its first rung. The
+       mitigation page has already shown the plan and had it confirmed. */
+    ban: function (ip, done) {
       API.ban(ip).then(function (res) {
-        if (res.ok) K.toast(I.t("bn.ban.ok", { t: ip }), "ok");
-        else K.toast(I.t("reject.label") + ": " + ({ whitelisted: I.t("reject.whitelisted"), outside_networks: I.t("reject.outside"), cap: I.t("reject.cap") }[res.reason] || res.reason), "err");
+        if (res.ok) { K.toast(I.t("mi.man.ok", { t: ip }), "ok"); if (done) done(); }
+        else K.toast(I.t("reject.label") + ": " + ({ whitelisted: I.t("reject.whitelisted"), outside_networks: I.t("reject.outside"), cap: I.t("reject.cap"), cross_tenant: I.t("reject.tenant") }[res.reason] || res.reason), "err");
         poll();
       });
-    },
-    unban: function (anchor, ip) {
-      if (anchor) { K.confirm(anchor, { title: I.t("bn.unban"), text: I.t("bn.unban.confirm", { t: ip }), confirmLabel: I.t("bn.unban"), onConfirm: function () { doUnban(ip); } }); }
-      else doUnban(ip);
     },
     reload: function (anchor) {
       K.confirm(anchor, { title: I.t("reload.confirm.title"), text: I.t("reload.confirm.text"), onConfirm: function () { API.reload().then(function (r) { K.toast(r.ok ? I.t("reload.ok") : I.t("reject.label"), r.ok ? "ok" : "err"); poll(); }); } });
     }
   };
-  function doUnban(ip) { API.unban(ip).then(function (r) { K.toast(r.ok ? I.t("bn.unban.ok", { t: ip }) : I.t("reject.label"), r.ok ? "ok" : "err"); poll(); }); }
 
   /* ---------- render + poll (3s) ---------- */
   /* Incremental reconcile (K.mount) keeps node identity, so the poll re-renders

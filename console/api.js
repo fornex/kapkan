@@ -157,6 +157,8 @@
       name: g.name,
       calc: g.calculation,
       thresholds: g.thresholds || {},
+      /* null when the group does not watch outgoing traffic */
+      thresholds_out: g.thresholds_outgoing || null,
       mitigation: g.mitigation,
       ban_enabled: !!g.ban,
       escalation: g.escalation || [],
@@ -497,7 +499,15 @@
       }).then(function (res) {
         return res.json().catch(function () { return {}; }).then(function (body) {
           if (res.ok) return { ok: true, ban: mapBan(body) };
-          if (res.status === 409) { var b = mapBan(body); rejections.unshift(b); return { ok: false, reason: b.reason }; }
+          /* a refusal is never in GET /bans, and the engine stamps no time on
+             it: the console records when it was told */
+          if (res.status === 409) {
+            var b = mapBan(body);
+            b.rejected_at = new Date().toISOString();
+            b.manual = true; /* the engine refuses before it records who asked */
+            rejections.unshift(b);
+            return { ok: false, reason: b.reason };
+          }
           if (res.status === 403) return { ok: false, reason: "cross_tenant" };
           return { ok: false, reason: (body && body.error) || "error" };
         });

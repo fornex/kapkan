@@ -301,27 +301,7 @@
     return h("div", { class: "ladder" + (compact ? " ladder--compact" : "") + (config ? " ladder--config" : "") }, rungs);
   }
 
-  /* ---------- rate vs baseline bar (hosts) ---------- */
-  function baselineBar(rate, baseline) {
-    var wrap = h("div", { class: "bl-bar" });
-    if (baseline == null || baseline <= 0) {
-      var f0 = h("div", { class: "bl-bar__fill" }); f0.style.width = "8%"; wrap.appendChild(f0);
-      return { bar: wrap, mult: null };
-    }
-    var mult = rate / baseline;
-    var fillW = Math.min(100, Math.sqrt(mult / 16) * 100);
-    var fill = h("div", { class: "bl-bar__fill" + (mult >= 3 ? " sev-active" : "") }); fill.style.width = fillW + "%";
-    var base = h("div", { class: "bl-bar__base" }); base.style.left = "25%";
-    wrap.appendChild(fill); wrap.appendChild(base);
-    return { bar: wrap, mult: mult };
-  }
-
-  /* ---------- measured in-kernel drops ----------
-     `dp` is the ban/attack's `dataplane` object, or null when the mitigation
-     has no rules in this box's XDP maps (every blackhole, flowspec, divert,
-     alert-only and dry-run ban). Null renders as an em dash, NOT as "0": a ban
-     with no rules dropped nothing here, and a "0" in a Dropped column reads as
-     "the rules are installed and catching nothing", which is a bug report. */
+  /* ---------- measured in-kernel drops ---------- */
   /* Binary byte sizes. Separate from I.abbr (which is decimal k/M/G for packet
      and flow counts) because these are memory and traffic volumes, where 1 MiB
      is 1048576 and rendering it as "1.0M B" reads as a typo. Unit symbols are
@@ -331,16 +311,6 @@
     var units = ["B", "KiB", "MiB", "GiB", "TiB"], i = 0;
     while (n >= 1024 && i < units.length - 1) { n /= 1024; i++; }
     return (i === 0 ? I.num(n) : I._nf1.format(n)) + " " + units[i];
-  }
-
-  function dropCell(dp) {
-    if (!dp) return h("span", { class: "td-muted", text: "—" });
-    var kids = [
-      h("span", { class: "mono", text: I.abbr(dp.packets || 0) }),
-      h("span", { class: "td-muted drop__b", text: bytesFmt(dp.bytes) })
-    ];
-    if (dp.stale) kids.push(staleTag(dp));
-    return h("span", { class: "drop" }, kids);
   }
 
   /* The staleness marker. It exists because the alternative — showing zeros
@@ -417,6 +387,12 @@
   };
   function actName(act) { return ACT[act] ? I.t(ACT[act].name) : I.label("action", act); }
   function actTone(act) { return ACT[act] ? ACT[act].tone : 0; }
+  /* the colour class of an action; the alert rung is grey, never green */
+  function actToneClass(act) { return !act || act === "none" ? "alert" : actTone(act); }
+  /* a method as a chip, in its ladder colour */
+  function methodChip(act) {
+    return h("span", { class: "at-chip tone-" + actToneClass(act) }, [h("span", { class: "at-chip__dot", attrs: { "aria-hidden": "true" } }), actName(act || "none")]);
+  }
   /* the attack's target as the operator knows it */
   function targetOf(a) { return a.scope === "group" ? a.group : a.target; }
   function attackMult(a) { return a.threshold ? a.rate / a.threshold : null; }
@@ -526,7 +502,7 @@
         h("button", { class: "btn " + (opts.danger ? "btn--danger" : "btn--primary") + " btn--sm", text: opts.confirmLabel || I.t("confirm.confirm"),
           onclick: function () { closeConfirm(); opts.onConfirm && opts.onConfirm(); } })
       ])
-    ], { label: opts.title });
+    ], { label: opts.title, cls: opts.wide ? "confirm--wide" : null });
   }
 
   /* ---------- empty / loading / error blocks ---------- */
@@ -543,15 +519,15 @@
     h: h, svg: svg, clear: clear, mount: mount, append: append,
     badge: badge, modeBadge: modeBadge, postureChip: postureChip, watchChip: watchChip, offlineChip: offlineChip,
     sparkline: sparkline, areaChart: areaChart,
-    ladder: ladder, baselineBar: baselineBar,
-    dropCell: dropCell, kernelRules: kernelRules, bytesFmt: bytesFmt,
+    ladder: ladder,
+    kernelRules: kernelRules, bytesFmt: bytesFmt,
     rejection: rejection, toast: toast, popover: popover, confirm: confirm, closeConfirm: closeConfirm,
     empty: empty, skeletonRows: skeletonRows,
     ACTION_ICON: ACTION_ICON, methodPill: methodPill,
     methodBadge: methodBadge, methodIcon: methodIcon, actionIcon: actionIcon,
     countdown: countdown, since: since, splitUnit: splitUnit, arrowBtn: arrowBtn,
     atk: {
-      ACT: ACT, actName: actName, actTone: actTone, targetOf: targetOf, mult: attackMult, multText: multText,
+      ACT: ACT, actName: actName, actTone: actTone, toneOf: actToneClass, chip: methodChip, targetOf: targetOf, mult: attackMult, multText: multText,
       startedMs: startedMs, protOf: protOf, mitigating: mitigating, nextRung: nextRung, key: attackKey
     }
   };

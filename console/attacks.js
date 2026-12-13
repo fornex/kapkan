@@ -12,7 +12,7 @@
 (function (w) {
   "use strict";
   var K = w.K, I = w.I18N, h = K.h, V = w.Views;
-  var A = K.atk, ACT = A.ACT, actName = A.actName, actTone = A.actTone, targetOf = A.targetOf,
+  var A = K.atk, ACT = A.ACT, actName = A.actName, toneOf = A.toneOf, chip = A.chip, targetOf = A.targetOf,
       mult = A.mult, multText = A.multText, startedMs = A.startedMs, protOf = A.protOf,
       nextRung = A.nextRung, countdown = K.countdown, splitUnit = K.splitUnit, arrowBtn = K.arrowBtn;
 
@@ -23,7 +23,6 @@
     for (var i = 0; i < ctx.groups.length; i++) if (ctx.groups[i].name === name) return ctx.groups[i];
     return null;
   }
-  function toneOf(act) { return act === "none" ? "alert" : actTone(act); }
   function cap(s) { return s ? s.charAt(0).toUpperCase() + s.slice(1) : s; }
   /* a value in the unit of the metric that fired: Gb/s for the bandwidth
      metrics, the metric's own name beside a count (pps, udp_pps, …) */
@@ -139,12 +138,9 @@
     for (var i = 0; i < NICE.length; i++) if (n <= NICE[i] + 1e-9) return NICE[i] * p;
     return 10 * p;
   }
-  function chip(method) {
-    return h("span", { class: "at-chip tone-" + toneOf(method) }, [h("span", { class: "at-chip__dot", attrs: { "aria-hidden": "true" } }), actName(method)]);
-  }
   function withdrawBtn(a, ctx, large) {
     return h("button", { class: "btn at-withdraw" + (large ? " is-lg" : ""), attrs: { type: "button" }, text: I.t("at.withdraw"),
-      onclick: function (e) { ctx.actions.withdraw(e.currentTarget, a.target); } });
+      onclick: function (e) { ctx.actions.withdraw(e.currentTarget, a.target, protOf(a, ctx)); } });
   }
   function openLabel(a) { return I.t(isGroup(a) ? "at.open.group" : "ov.at.open", { t: targetOf(a) }); }
   function targetName(a) { return isGroup(a) ? I.t("at.card.group", { g: a.group }) : targetOf(a); }

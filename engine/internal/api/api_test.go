@@ -939,9 +939,10 @@ func TestDashboardServing(t *testing.T) {
 		{"/overview.js", "V.overview = overview;"},
 		{"/attacks.js", "V.attacks = attacks;"},
 		{"/attacks.js", "V.attack = attackPage;"},
+		{"/mitigation.js", "V.bans = bans;"},
+		{"/hosts.js", "V.hosts = hosts;"},
 		{"/views2.js", "V.edge = edge;"},
 		{"/views2.js", "V.edgenodes = edgeNodes;"},
-		{"/views2.js", "V.nodes = nodes;"},
 		{"/locales/en.js", "w.KAPKAN_LOCALES.en ="},
 		{"/theme.js", "w.KapkanTheme = {"},
 	} {
