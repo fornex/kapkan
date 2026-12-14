@@ -19,6 +19,23 @@ security-relevant.
 
 ## [Unreleased]
 
+### Added
+
+- **console:** the console is redesigned. A top bar of sections carries the duty light — calm,
+  under attack, or no connection — and, in watch-only, a chip that opens Settings, where the mode
+  says how to leave it; Night and Paper themes, set in IBM Plex. The **Overview** says what is
+  happening in plain words: the attack going on or the calm before it, how the attacked addresses
+  are protected, what Kapkan did and when, the inbound traffic against its usual level, the
+  system's health, and a diagram of how the protection is wired. **Attacks** shows the attacks
+  going on as cards and the ended ones in a table, with filters, and every attack has a page of
+  its own in place of the drawer: its force against the threshold, why it was flagged, what
+  Kapkan did rung by rung, how it is mitigated, where it comes from and the flows sampled.
+  **Mitigation** is one page for what is in effect, a manual mitigation, the packet filters and
+  what was withdrawn or refused; **Hosts** sets each host against its learned normal, with the
+  last fifteen minutes of its own traffic. A view that opens takes keyboard focus, a list that
+  re-sorts on a poll keeps it, and a lost or restored connection or a change of mode is said to
+  a screen reader once. The API does not change.
+
 ## [1.9.1] - 2026-12-14
 
 ### Security
