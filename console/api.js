@@ -222,8 +222,11 @@
       if (!a.active) { var bs = msOf(b.started_at); if (bs < t0 || bs > t1) continue; }
       ban = b; break;
     }
-    if (ban && ban.escalation && ban.escalation.length) {
-      return { escalation: ban.escalation, step: ban.escalation_step || 0, ban: ban };
+    if (ban) {
+      /* a group with no ladder configured bans with its one method */
+      var own = ban.escalation && ban.escalation.length;
+      return { escalation: own ? ban.escalation : [{ after_seconds: 0, action: ban.method || "none" }],
+               step: own ? ban.escalation_step || 0 : 0, ban: ban };
     }
     /* a carpet attack is mitigated only by a carpet ban (carpet.mitigation),
        never by its group's ladder */
@@ -233,21 +236,38 @@
     /* a group that does not ban, or a ban the engine refused: nothing went
        up, so the ladder is the alert alone, not the one configured */
     if ((grp && !grp.ban_enabled) || a.ban_state === "rejected") return { escalation: ALERT_ONLY, step: 0, ban: null };
+    /* A live attack with no ban in effect: its ban was lifted while it lasted
+       (by an operator, the whitelist, the loss of every scrubbing node), or
+       a reload switched banning on after it began. The engine climbs only a
+       ban it holds and puts none back while the attack lasts, so from here
+       the attack is only reported; `stopped` tells the attack page why. */
+    if (a.active) return { escalation: ALERT_ONLY, step: 0, ban: null, stopped: true };
     var esc = grp && grp.escalation && grp.escalation.length ? grp.escalation : null;
     if (!esc) return { escalation: [{ after_seconds: 0, action: a.method || "none" }], step: 0, ban: null };
-    var endMs = a.active ? Date.now() : (msOf(a.ended_at) || Date.now());
+    var endMs = msOf(a.ended_at) || Date.now();
     var elapsed = (endMs - msOf(a.started_at)) / 1000;
     var step = 0;
     for (i = 0; i < esc.length; i++) if (elapsed >= esc[i].after_seconds) step = i;
     return { escalation: esc, step: step, ban: null };
   }
 
+  /* A carpet ban's prefix is the carpet attack's CIDR; its target is the
+     network address the attack names. A host ban's prefix is one address. */
+  function carpetCidr(a, bansRaw) {
+    for (var i = 0; i < bansRaw.length; i++) {
+      var b = bansRaw[i], p = typeof b.prefix === "string" ? b.prefix : "";
+      if (b.target === a.target && p.indexOf("/") > 0 && !/\/(32|128)$/.test(p)) return p;
+    }
+    return null;
+  }
+
   function mapAttack(a, groups, bansRaw) {
     var d = deriveEscalation(a, groups, bansRaw);
     var out = {
       scope: a.scope, target: a.target, group: a.group, direction: a.direction,
-      /* a carpet attack's CIDR and how many of its hosts carry attack traffic */
-      prefix: a.prefix || null, hosts: a.hosts || 0,
+      /* a carpet attack's CIDR: /attacks names only its network address, so
+         the CIDR comes from the attack's carpet ban while the engine has one */
+      prefix: a.scope === "prefix" ? carpetCidr(a, bansRaw) : null,
       metric: a.metric, rate: a.rate, threshold: a.threshold, rates: a.rates || {},
       active: !!a.active, ban_state: a.ban_state, method: a.method, route: a.route,
       flowspec: a.flowspec ? mapFlowspec(a.flowspec) : null,
@@ -258,7 +278,7 @@
       sample: mapSample(a.sample),
       classification: a.classification || { type: "mixed", confidence: 0 },
       reason: a.reason || null,
-      escalation: d.escalation, escalation_step: d.step,
+      escalation: d.escalation, escalation_step: d.step, stopped: !!d.stopped,
       /* the engine climbs the ladder from its ban's start */
       escalation_from: d.ban ? d.ban.started_at : null,
       /* recent table reads peak_rate; the API exposes the last measurement

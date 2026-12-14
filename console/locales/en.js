@@ -386,8 +386,10 @@
       "at.mit.blackhole": "The address is closed entirely: the routers drop all traffic to it, legitimate traffic included.",
       "at.mit.flowspec": "The routers drop traffic matching the rules below; the rest of the address's traffic gets through.",
       "at.mit.dataplane": "The rules sit in this machine's kernel (XDP): attack packets are dropped before the network stack, the rest get through.",
+      "at.mit.dataplane.watch": "The rules sit in this machine's kernel (XDP), but the kernel only watches: attack packets that match them get through.",
       "at.mit.divert": "Traffic to the address is diverted through the packet filters: they drop the attack and pass the rest back.",
       "at.mit.none": "For now Kapkan only reports: traffic to the address passes unchanged.",
+      "at.mit.stopped": "No mitigation: traffic to the address passes unchanged. Kapkan will not turn any on while this attack lasts.",
       "at.mit.group": "The group's traffic passes unchanged.",
       "at.mit.next": "{action} at {t}, in",
       "at.mit.top": "There is no higher step: group {g} only reports.",
@@ -475,6 +477,7 @@
       "mi.endsat": "until {t}",
       "mi.held": "held while the attack lasts",
       "mi.dropped": "packets dropped: {n}",
+      "mi.matched": "packets matched: {n}",
       "mi.fellback": "instead of {m}: the peer refused it",
       "mi.toattack": "Open attack",
       "mi.row.aria": "{m} for {t}",
@@ -625,6 +628,7 @@
       "dp.stale.never": "Counters have not been read yet in this process; these values were carried across a restart.",
       "dp.notmeasured": "not measured",
       "dp.total": "Total dropped",
+      "dp.total.watch": "Total matched",
       "dp.pending": "No reading yet — the counters are scraped every few seconds.",
 
       /* settings: XDP data plane */

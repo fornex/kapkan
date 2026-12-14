@@ -439,7 +439,7 @@
         ? h("div", { class: "atk__sub" }, [I.t("ov.prot.nextin", { action: actName(nx.action) }) + " ", countdown(nx.atMs)])
         : h("div", { class: "atk__sub", text: onPaper(prot, a, ctx) ? I.t("ov.now.dry") : ACT[prot] ? I.t(ACT[prot].now) : "" });
       var actions = [];
-      if (ctx.role === "operator" && prot !== "none") {
+      if (ctx.role === "operator" && A.withdrawable(a, ctx)) {
         actions.push(h("button", { class: "btn btn--sm atk__withdraw", attrs: { type: "button", "data-act": "withdraw" }, onclick: function (e) { ctx.actions.withdraw(e.currentTarget, a.target, prot); }, text: I.t("ac.withdraw") }));
       }
       actions.push(arrowBtn(I.t("ov.at.open", { t: targetOf(a) }), function () { ctx.actions.openAttack(a); }, "open"));

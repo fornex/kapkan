@@ -60,14 +60,14 @@
   /* What is on the wire, in one line: the route a blackhole or a divert
      announces, or the rules FlowSpec and XDP filter by (the first, and how
      many more); the attack page has them all. */
-  function ruleText(b) {
+  function ruleText(b, ctx) {
     var parts = [];
     if (b.method === "flowspec" || b.method === "dataplane") {
       var rules = b.flowspec || [];
       if (rules.length) parts.push(rules[0].match + " → " + rules[0].action);
       if (rules.length > 1) parts.push(I.plural(rules.length - 1, "miMoreRules"));
       /* the last successful reading; staleTag says when it is not current */
-      if (b.method === "dataplane" && b.dataplane) parts.push(I.t("mi.dropped", { n: I.abbr(b.dataplane.packets || 0) }));
+      if (b.method === "dataplane" && b.dataplane) parts.push(I.t(xdpWatching(b, ctx) ? "mi.matched" : "mi.dropped", { n: I.abbr(b.dataplane.packets || 0) }));
     } else {
       if (b.node) parts.push("→ " + b.node);
       if (b.next_hop) parts.push("next-hop " + b.next_hop);
@@ -82,11 +82,21 @@
     var esc = b.escalation || [], st = esc[b.escalation_step || 0];
     return new Date(b.started_at).getTime() + (st ? st.after_seconds : 0) * 1000;
   }
+  /* A live XDP ban whose rules sit in a kernel that only watches (a program
+     adopted from a dry-run process, under an enforcing engine): the rules
+     count what they match and let it through. The banner above says what
+     to do. An ended ban's count is kept as it was. */
+  function xdpWatching(b, ctx) {
+    return !!ctx && b.state === "active" && b.method === "dataplane" && !b.dry_run && !!ctx.status.dataplane_dry_run;
+  }
   /* Sent or not, per ban: watch-only builds the route and sends nothing, and
      that is a fact about this row — the mode itself is in the top bar. */
-  function sentLine(b) {
+  function sentLine(b, ctx) {
     var t = I.timeShort(new Date(rungSince(b)));
-    if (b.method === "dataplane") return b.dry_run ? ["elev", I.t("mi.notinstalled")] : ["calm", I.t("mi.installed", { t: t })];
+    if (b.method === "dataplane") {
+      if (b.dry_run) return ["elev", I.t("mi.notinstalled")];
+      return xdpWatching(b, ctx) ? ["elev", I.t("mi.installed", { t: t }) + " · " + I.t("ov.sch.xdp.watch")] : ["calm", I.t("mi.installed", { t: t })];
+    }
     return b.dry_run ? ["elev", I.t("mi.notsent")] : ["calm", I.t("mi.sent", { t: t })];
   }
 
@@ -95,7 +105,7 @@
     var origin = b.manual ? I.t("mi.origin.manual")
       : a ? I.t("mi.origin.auto", { type: I.label("attackType", a.classification.type) }) : I.t("mi.origin.calm");
     if (esc.length > 1) origin += " · " + I.t("mi.rung", { n: I.num((b.escalation_step || 0) + 1), of: I.num(esc.length) });
-    var sent = sentLine(b), rule = ruleText(b);
+    var sent = sentLine(b, ctx), rule = ruleText(b, ctx);
     /* An automatic ban is renewed on every heartbeat of its attack and
        withdrawn when the attack ends, so its term would read a frozen 10:00:
        it is held while the attack lasts. A manual one runs its term. */

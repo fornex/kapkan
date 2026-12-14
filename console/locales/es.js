@@ -385,8 +385,10 @@
       "at.mit.blackhole": "La dirección está cerrada por completo: los routers descartan todo el tráfico hacia ella, también el legítimo.",
       "at.mit.flowspec": "Los routers descartan el tráfico que coincide con las reglas de abajo; el resto del tráfico hacia la dirección pasa.",
       "at.mit.dataplane": "Las reglas están en el kernel de esta máquina (XDP): los paquetes del ataque se descartan antes de la pila de red, el resto pasa.",
+      "at.mit.dataplane.watch": "Las reglas están en el kernel de esta máquina (XDP), pero el kernel solo observa: los paquetes del ataque que coinciden con ellas pasan.",
       "at.mit.divert": "El tráfico hacia la dirección se desvía por los filtros de paquetes: descartan el ataque y devuelven el resto.",
       "at.mit.none": "Por ahora Kapkan solo avisa: el tráfico hacia la dirección pasa sin cambios.",
+      "at.mit.stopped": "Sin mitigación: el tráfico hacia la dirección pasa sin cambios. Mientras dure este ataque, Kapkan no activará ninguna.",
       "at.mit.group": "El tráfico del grupo pasa sin cambios.",
       "at.mit.next": "{action} a las {t}, en",
       "at.mit.top": "No hay escalón superior: el grupo {g} solo avisa.",
@@ -475,6 +477,7 @@
       "mi.endsat": "hasta {t}",
       "mi.held": "se mantiene mientras dure el ataque",
       "mi.dropped": "paquetes descartados: {n}",
+      "mi.matched": "paquetes coincidentes: {n}",
       "mi.fellback": "en lugar de {m}: el par lo rechazó",
       "mi.toattack": "Ver el ataque",
       "mi.row.aria": "{m} para {t}",
@@ -625,6 +628,7 @@
       "dp.stale.never": "Aún no se han leído contadores en este proceso; estos valores vienen de antes del reinicio.",
       "dp.notmeasured": "sin medir",
       "dp.total": "Total descartado",
+      "dp.total.watch": "Total coincidente",
       "dp.pending": "Aún sin lectura — los contadores se consultan cada pocos segundos.",
 
       /* ajustes: plano de datos XDP */

@@ -79,9 +79,11 @@
   /* The ladder and the rung it reached. A live attack's is its ban's (api.js
      joined it); an ended one's comes from its ban in the history while the
      engine still has it, else from the group's ladder by elapsed time, which
-     is how the engine moves up. A group attack's is the alert alone. */
-  function ladderOf(a, ctx) {
-    var b = a.active ? null : banOf(a, ctx);
+     is how the engine moves up. A group attack's is the alert alone. `past`
+     asks for what happened rather than what holds now: a live attack whose
+     ban was lifted only reports now, but its ban's rungs did go up. */
+  function ladderOf(a, ctx, past) {
+    var b = !a.active || (past && a.stopped) ? banOf(a, ctx) : null;
     var own = b && b.escalation && b.escalation.length;
     var esc = own ? b.escalation : a.escalation, step = own ? b.escalation_step : a.escalation_step;
     if (!esc || !esc.length) esc = [{ after_seconds: 0, action: "none" }];
@@ -101,6 +103,11 @@
   var FB_WHY = { "primary announce rejected by peer": "at.fb.rejected",
                  "primary announce rejected by peer during escalation": "at.fb.rejected",
                  "all scrubbing nodes lost": "at.fb.nodes" };
+  /* why a ban that is over stopped, and when */
+  function whyOver(b) {
+    var key = WHY[b.reason], t = b.withdrawn_at ? I.timeShort(new Date(b.withdrawn_at)) : "";
+    return key ? I.t(key, { t: t }) : (b.reason || "");
+  }
   function endOf(a, ctx) {
     if (isGroup(a)) return { method: "none", note: I.t("at.rung.group") };
     var b = banOf(a, ctx);
@@ -108,8 +115,7 @@
     if (b) {
       var m = b.method || "none";
       if (b.state === "active") return { method: m, note: I.t("at.end.held"), ban: b };
-      var key = WHY[b.reason], t = b.withdrawn_at ? I.timeShort(new Date(b.withdrawn_at)) : "";
-      var note = key ? I.t(key, { t: t }) : (b.reason || "");
+      var note = whyOver(b);
       if (m === "dataplane" && a.dataplane && a.dataplane.packets) note += " · " + I.t("at.end.dropped", { n: I.abbr(a.dataplane.packets) });
       return { method: m, note: note, ban: b };
     }
@@ -227,7 +233,7 @@
       I.t("at.card.since", { t: I.timeShort(new Date(t0)), d: I.duration((Date.now() - t0) / 1000) })
     ].join(" · ");
     var acts = [];
-    if (ctx.role === "operator" && !group && protOf(a, ctx) !== "none") acts.push(withdrawBtn(a, ctx));
+    if (ctx.role === "operator" && A.withdrawable(a, ctx)) acts.push(withdrawBtn(a, ctx));
     return h("article", { class: "at-card", attrs: { "aria-label": I.t("at.card.aria", { t: targetName(a) }), "data-akey": A.key(a) } }, [
       h("div", { class: "at-card__head" }, [
         h("div", { class: "at-card__id" }, [
@@ -457,7 +463,7 @@
     pills.push(h("span", { class: "at-pill is-line", text: I.t(a.direction === "outgoing" ? "at.p.out" : "at.dir.in") }));
     var acts = [h("button", { class: "btn at-btn", attrs: { type: "button" }, onclick: function () { copySummary(a, ctx); } },
       [w.icon("copy"), h("span", { text: I.t("at.p.copy") })])];
-    if (ctx.role === "operator" && a.active && !group && protOf(a, ctx) !== "none") acts.push(withdrawBtn(a, ctx, true));
+    if (ctx.role === "operator" && a.active && A.withdrawable(a, ctx)) acts.push(withdrawBtn(a, ctx, true));
     return h("div", { class: "at-head" }, [
       h("div", { class: "at-head__main" }, [
         h("h1", { class: "at-head__title", attrs: { tabindex: "-1" } }, phrase(group ? "at.p.title.group" : "at.p.title", { type: type }, targetOf(a), !group)),
@@ -537,7 +543,7 @@
       for (var i = 0; i < n; i++) if (bars[i].t >= t) return i;
       return -1;
     }
-    var L = ladderOf(a, ctx), marks = [];
+    var L = ladderOf(a, ctx, true), marks = [];
     for (var i = 0; i <= L.step; i++) {
       var tm = L.from + L.esc[i].after_seconds * 1000, k = tm >= pts[0].t ? barAt(tm) : -1;
       if (k >= 0) marks.push({ x: (k + 0.5) / n * 100, label: actName(L.esc[i].action) });
@@ -656,20 +662,26 @@
 
   /* ---------- what Kapkan did ---------- */
   function steps(a, ctx) {
-    var L = ladderOf(a, ctx), t0 = startedMs(a), e = a.active ? null : endOf(a, ctx);
+    var L = ladderOf(a, ctx, true), t0 = startedMs(a), e = a.active ? null : endOf(a, ctx);
+    /* a live attack whose ban was lifted: its ladder stopped on the rung it
+       had reached, and nothing goes up again while the attack lasts */
+    var lifted = a.active && a.stopped ? banOf(a, ctx) : null;
     var notify = ctx.status.notify || {};
     var via = Object.keys(notify).filter(function (k) { return notify[k]; }).map(cap);
     var detect = I.t("at.step.detect", { type: I.label("attackType", a.classification.type), thr: fmtMetric(a.threshold, a.metric) }) + " " +
       (via.length ? I.t("at.step.told.via", { list: via.join(", ") }) : I.t("at.step.told"));
     var items = [];
     var rejected = a.ban_state === "rejected" || (e && e.ban && e.ban.state === "rejected");
-    var last = isGroup(a) || rejected ? 0 : a.active ? L.esc.length - 1 : L.step;
+    var last = isGroup(a) || rejected ? 0 : a.active && !a.stopped ? L.esc.length - 1 : L.step;
     for (var i = 0; i <= last; i++) {
-      var st = L.esc[i], at = L.from + st.after_seconds * 1000, state = i < L.step || (!a.active && i === L.step) ? "done" : i === L.step ? "now" : "next";
+      var st = L.esc[i], at = L.from + st.after_seconds * 1000, state = i < L.step || ((!a.active || lifted) && i === L.step) ? "done" : i === L.step ? "now" : "next";
       var text = [];
       if (i === 0) text.push(detect);
       if (state === "now") {
-        if (st.action !== "none" && ACT[st.action]) text.push(cap(I.t(ACT[st.action].now)) + ".");
+        /* a rung that acts only on paper says so, as the Overview's row does:
+           watch-only sends nothing, and a watch-only kernel drops nothing */
+        var paper = ctx.dryRun || a.dry_run || (st.action === "dataplane" && ctx.status.dataplane_dry_run);
+        if (st.action !== "none" && ACT[st.action]) text.push(cap(I.t(paper ? "ov.now.dry" : ACT[st.action].now)) + ".");
         if (!nextRung(a) && (st.action !== "none" || i > 0)) text.push(I.t("at.step.hold"));
       } else if (state === "next") {
         text.push(ACT[st.action] ? I.t(ACT[st.action].plan) + "," : "");
@@ -677,6 +689,7 @@
       } else if (i < L.step) {
         text.push(I.t("at.step.notcalm", { d: delayText(L.esc[i + 1].after_seconds - st.after_seconds) }));
       }
+      if (lifted && i === L.step) text.push(cap(whyOver(lifted)) + ".");
       if (i === 0 && isGroup(a)) text.push(I.t("at.step.group"));
       items.push({ n: String(i + 1), name: actName(st.action), time: I.time(new Date(at)), note: text.filter(Boolean).join(" "), state: state, tone: toneOf(st.action) });
     }
@@ -716,14 +729,22 @@
     ctx.bans.active.forEach(function (b) { if (b.target === a.target) ban = b; });
     var kids2 = [title(id, "at.mit.title", [chip(prot)])];
     if (prot === "none") {
-      var nx = nextRung(a);
-      kids2.push(note(I.t(isGroup(a) ? "at.mit.group" : "at.mit.none")));
-      if (nx) kids2.push(h("p", { class: "at-note" }, [I.t("at.mit.next", { action: actName(nx.action), t: I.time(new Date(nx.atMs)) }) + " ", countdown(nx.atMs)]));
-      else if (!isGroup(a)) kids2.push(note(I.t("at.mit.top", { g: a.group })));
+      var nx = nextRung(a), lifted = a.stopped ? banOf(a, ctx) : null;
+      kids2.push(note(I.t(isGroup(a) ? "at.mit.group" : a.stopped ? "at.mit.stopped" : "at.mit.none")));
+      if (lifted) {
+        var why = whyOver(lifted);
+        kids2.push(note(lifted.method ? actName(lifted.method) + ": " + why + "." : cap(why) + "."));
+      } else if (nx) kids2.push(h("p", { class: "at-note" }, [I.t("at.mit.next", { action: actName(nx.action), t: I.time(new Date(nx.atMs)) }) + " ", countdown(nx.atMs)]));
+      else if (!isGroup(a) && !a.stopped) kids2.push(note(I.t("at.mit.top", { g: a.group })));
       return section(id, "at-mit", kids2);
     }
-    kids2.push(note(MIT_TEXT[prot] ? I.t(MIT_TEXT[prot]) : actName(prot)));
-    if (prot === "dataplane") kids2.push(K.kernelRules(a));
+    var dry = ban ? ban.dry_run : a.dry_run;
+    /* A watch-only data plane under an enforcing engine (a program adopted
+       from a dry-run process): the rules are in the kernel, which counts what
+       they match and lets it through. The banner above says what to do. */
+    var watch = prot === "dataplane" && !dry && !!ctx.status.dataplane_dry_run;
+    kids2.push(note(watch ? I.t("at.mit.dataplane.watch") : MIT_TEXT[prot] ? I.t(MIT_TEXT[prot]) : actName(prot)));
+    if (prot === "dataplane") kids2.push(K.kernelRules(a, watch));
     else {
       /* The live ban says what is on the wire now; the attack's own copy was
          taken at detection, so a ladder that climbed from FlowSpec to
@@ -739,12 +760,9 @@
       }
       kids2.push(h("pre", { class: "at-route mono", text: lines.join("\n") }));
     }
-    var L = ladderOf(a, ctx), since = L.from + L.esc[L.step].after_seconds * 1000, dry = ban ? ban.dry_run : a.dry_run;
-    /* rules in a data plane that is itself watch-only drop nothing, whatever
-       the engine's own mode (a program adopted from a dry-run process) */
-    if (prot === "dataplane" && ctx.status.dataplane_dry_run) dry = true;
+    var L = ladderOf(a, ctx), since = L.from + L.esc[L.step].after_seconds * 1000;
     var rows = [];
-    if (prot === "dataplane") rows.push([I.t("at.mit.k.rules"), I.t(dry ? "at.mit.notinstalled" : "at.mit.installed", { t: I.time(new Date(since)) })]);
+    if (prot === "dataplane") rows.push([I.t("at.mit.k.rules"), I.t(dry ? "at.mit.notinstalled" : "at.mit.installed", { t: I.time(new Date(since)) }), dry || watch ? "elev" : null]);
     else {
       var peers = ctx.status.bgp && ctx.status.bgp.neighbors ? ctx.status.bgp.neighbors : [];
       rows.push([I.t("at.mit.k.sent"), I.t(dry ? "at.mit.notsent" : "at.mit.sent", { t: I.time(new Date(since)) }), dry ? "elev" : null]);

@@ -331,7 +331,8 @@
      counters carry no match of their own. The counter array may be SHORTER than
      the rule list (an entry already reaped), so a missing tail renders as
      "not measured" rather than as zero. */
-  function kernelRules(obj) {
+  /* `watch`: the kernel only watches, so what the rules matched got through */
+  function kernelRules(obj, watch) {
     var dp = obj.dataplane, rules = obj.flowspec || [];
     var counters = (dp && dp.rules) || [];
     var rows = rules.map(function (r, i) {
@@ -349,7 +350,7 @@
     var foot = [];
     if (dp) {
       foot.push(h("span", { class: "kr__total" }, [
-        h("span", { class: "td-muted", text: I.t("dp.total") + " " }),
+        h("span", { class: "td-muted", text: I.t(watch ? "dp.total.watch" : "dp.total") + " " }),
         h("span", { class: "mono", text: I.num(dp.packets || 0) + " · " + bytesFmt(dp.bytes) })
       ]));
       foot.push(dp.stale
@@ -410,6 +411,10 @@
     }
     return "none";
   }
+  /* Whether an operator can withdraw the protection an attack has: a group
+     attack has none of its own, and a carpet ban is lifted only with its
+     attack or its term (/unban takes one host's ban, never a prefix's). */
+  function withdrawable(a, ctx) { return a.scope !== "group" && a.scope !== "prefix" && protOf(a, ctx) !== "none"; }
   /* The bans that mitigate. On a ladder's alert rung the engine already holds
      a ban for the target, with no method: it reports, it drops nothing, so it
      is counted as unprotected, never as mitigation. */
@@ -427,8 +432,9 @@
   function ladderFrom(a) { return a.escalation_from ? new Date(a.escalation_from).getTime() : startedMs(a); }
   /* A stable name for one attack across polls: an active attack keeps it when
      it ends and moves to the recent list, so a page open on it stays open.
-     The direction is part of it: a host can be attacked and attacking at once. */
-  function attackKey(a) { return (a.scope || "host") + ":" + targetOf(a) + "|" + a.direction + "@" + a.started_at; }
+     The direction is part of it: a host can be attacked and attacking at once.
+     Not targetOf: a carpet attack's CIDR comes and goes with its ban. */
+  function attackKey(a) { return (a.scope || "host") + ":" + (a.scope === "group" ? a.group : a.target) + "|" + a.direction + "@" + a.started_at; }
 
   /* a live countdown: app.js's 1s tick rewrites every [data-cd-target] */
   function countdown(atMs) {
@@ -592,7 +598,7 @@
     countdown: countdown, since: since, splitUnit: splitUnit, arrowBtn: arrowBtn,
     atk: {
       ACT: ACT, actName: actName, actTone: actTone, toneOf: actToneClass, chip: methodChip, targetOf: targetOf, mult: attackMult, multText: multText,
-      startedMs: startedMs, protOf: protOf, mitigating: mitigating, nextRung: nextRung, ladderFrom: ladderFrom, key: attackKey
+      startedMs: startedMs, protOf: protOf, withdrawable: withdrawable, mitigating: mitigating, nextRung: nextRung, ladderFrom: ladderFrom, key: attackKey
     }
   };
 })(window);

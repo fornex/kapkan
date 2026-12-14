@@ -390,8 +390,10 @@
       "at.mit.blackhole": "L'adresse est entièrement fermée : les routeurs rejettent tout le trafic vers elle, légitime compris.",
       "at.mit.flowspec": "Les routeurs rejettent le trafic qui correspond aux règles ci-dessous ; le reste du trafic vers l'adresse passe.",
       "at.mit.dataplane": "Les règles sont dans le noyau de cette machine (XDP) : les paquets d'attaque sont rejetés avant la pile réseau, le reste passe.",
+      "at.mit.dataplane.watch": "Les règles sont dans le noyau de cette machine (XDP), mais le noyau ne fait qu'observer : les paquets d'attaque qui y correspondent passent.",
       "at.mit.divert": "Le trafic vers l'adresse passe par les filtres de paquets : ils rejettent l'attaque et renvoient le reste.",
       "at.mit.none": "Pour l'instant Kapkan ne fait que signaler : le trafic vers l'adresse passe sans changement.",
+      "at.mit.stopped": "Aucune atténuation : le trafic vers l'adresse passe sans changement. Tant que dure cette attaque, Kapkan n'en activera aucune.",
       "at.mit.group": "Le trafic du groupe passe sans changement.",
       "at.mit.next": "{action} à {t}, dans",
       "at.mit.top": "Pas de palier au-dessus : le groupe {g} ne fait que signaler.",
@@ -479,6 +481,7 @@
       "mi.endsat": "jusqu’à {t}",
       "mi.held": "maintenu tant que l’attaque dure",
       "mi.dropped": "paquets rejetés : {n}",
+      "mi.matched": "paquets correspondants : {n}",
       "mi.fellback": "à la place de {m} : refusé par le pair",
       "mi.toattack": "Voir l’attaque",
       "mi.row.aria": "{m} pour {t}",
@@ -629,6 +632,7 @@
       "dp.stale.never": "Aucun compteur n'a encore été lu dans ce processus ; ces valeurs viennent d'avant le redémarrage.",
       "dp.notmeasured": "non mesuré",
       "dp.total": "Total rejeté",
+      "dp.total.watch": "Total correspondant",
       "dp.pending": "Pas encore de relevé — les compteurs sont lus toutes les quelques secondes.",
 
       /* paramètres : plan de données XDP */

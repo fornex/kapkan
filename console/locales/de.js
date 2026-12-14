@@ -377,8 +377,10 @@
       "at.mit.blackhole": "Die Adresse ist ganz gesperrt: Die Router verwerfen allen Verkehr zu ihr, auch den legitimen.",
       "at.mit.flowspec": "Die Router verwerfen Verkehr, der zu den Regeln unten passt; der übrige Verkehr zur Adresse kommt durch.",
       "at.mit.dataplane": "Die Regeln liegen im Kernel dieser Maschine (XDP): Angriffspakete werden vor dem Netzwerkstack verworfen, der Rest kommt durch.",
+      "at.mit.dataplane.watch": "Die Regeln liegen im Kernel dieser Maschine (XDP), aber der Kernel beobachtet nur: Angriffspakete, die sie treffen, kommen durch.",
       "at.mit.divert": "Der Verkehr zur Adresse wird über die Paketfilter umgeleitet: Sie verwerfen den Angriff und geben den Rest zurück.",
       "at.mit.none": "Vorerst meldet Kapkan nur: Der Verkehr zur Adresse läuft unverändert.",
+      "at.mit.stopped": "Keine Abwehr: Der Verkehr zur Adresse läuft unverändert. Solange dieser Angriff andauert, schaltet Kapkan keine ein.",
       "at.mit.group": "Der Verkehr der Gruppe läuft unverändert.",
       "at.mit.next": "{action} um {t}, in",
       "at.mit.top": "Es gibt keine höhere Stufe: Gruppe {g} meldet nur.",
@@ -464,6 +466,7 @@
       "mi.endsat": "bis {t}",
       "mi.held": "bleibt, solange der Angriff läuft",
       "mi.dropped": "verworfene Pakete: {n}",
+      "mi.matched": "getroffene Pakete: {n}",
       "mi.fellback": "statt {m}: vom Peer abgelehnt",
       "mi.toattack": "Zum Angriff",
       "mi.row.aria": "{m} für {t}",
@@ -611,6 +614,7 @@
       "dp.stale.never": "In diesem Prozess wurden noch keine Zähler gelesen; diese Werte stammen von vor dem Neustart.",
       "dp.notmeasured": "nicht gemessen",
       "dp.total": "Insgesamt verworfen",
+      "dp.total.watch": "Insgesamt getroffen",
       "dp.pending": "Noch keine Messung — die Zähler werden alle paar Sekunden abgefragt.",
 
       /* Einstellungen: XDP-Datenebene */
