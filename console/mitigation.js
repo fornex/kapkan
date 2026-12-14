@@ -50,6 +50,13 @@
   }
 
   /* ===================== in effect now ===================== */
+  /* XDP counters the engine could not read lately: the numbers shown are the
+     last good reading, and say so */
+  function stale(b) {
+    return b.method === "dataplane" && b.dataplane && b.dataplane.stale ? [" ", K.staleTag(b.dataplane)] : null;
+  }
+  /* a carpet ban: a prefix wider than one address (api.js keeps "/NN") */
+  function isPrefix(b) { return !!b.prefix && b.prefix !== "/32" && b.prefix !== "/128"; }
   /* What is on the wire, in one line: the route a blackhole or a divert
      announces, or the rules FlowSpec and XDP filter by (the first, and how
      many more); the attack page has them all. */
@@ -59,6 +66,7 @@
       var rules = b.flowspec || [];
       if (rules.length) parts.push(rules[0].match + " → " + rules[0].action);
       if (rules.length > 1) parts.push(I.plural(rules.length - 1, "miMoreRules"));
+      /* the last successful reading; staleTag says when it is not current */
       if (b.method === "dataplane" && b.dataplane) parts.push(I.t("mi.dropped", { n: I.abbr(b.dataplane.packets || 0) }));
     } else {
       if (b.node) parts.push("→ " + b.node);
@@ -103,14 +111,16 @@
     var acts = [];
     if (a) acts.push(h("button", { class: "btn at-btn mi-btn", attrs: { type: "button" }, text: I.t("mi.toattack"),
       onclick: function () { ctx.actions.openAttack(a); } }));
-    if (ctx.role === "operator") acts.push(h("button", { class: "btn at-withdraw mi-btn", attrs: { type: "button" }, text: I.t("ac.withdraw"),
+    /* a carpet ban covers a prefix; the engine withdraws bans by address, so
+       it ends with its attack or its term, not from here */
+    if (ctx.role === "operator" && !isPrefix(b)) acts.push(h("button", { class: "btn at-withdraw mi-btn", attrs: { type: "button" }, text: I.t("ac.withdraw"),
       onclick: function (e) { ctx.actions.withdraw(e.currentTarget, b.target, b.method); } }));
     return h("article", { class: "mi-row", attrs: { "aria-label": I.t("mi.row.aria", { m: actName(b.method), t: b.target }) } }, [
       h("div", { class: "mi-row__id" }, [
         h("div", { class: "mi-row__ip mono", text: b.target + (b.prefix || "") }),
         h("div", { class: "mi-row__sub", text: origin })
       ]),
-      h("div", { class: "mi-row__how" }, [chip(b.method), rule ? h("div", { class: "mi-row__rule mono", text: rule }) : null]),
+      h("div", { class: "mi-row__how" }, [chip(b.method), rule ? h("div", { class: "mi-row__rule mono" }, [rule, stale(b)]) : null]),
       h("div", { class: "mi-row__state" }, [
         h("div", { class: "mi-row__sent" }, [dot(sent[0]), sent[1]]),
         term.length ? h("div", { class: "mi-row__term" }, term) : null
@@ -151,7 +161,8 @@
   /* The input is read from the page at the moment of the click: a re-render
      keeps the element the operator typed into and discards the fresh copy a
      closure would otherwise hold. */
-  function manualIp() { var el = document.getElementById(MAN_INPUT); return el ? el.value.trim() : ""; }
+  /* in the engine's own form, so "2001:DB8:0::1" finds the ban on 2001:db8::1 */
+  function manualIp() { var el = document.getElementById(MAN_INPUT); return el ? K.canonIP(el.value) : ""; }
   function manualFocus() { var el = document.getElementById(MAN_INPUT); if (el) el.focus(); }
 
   /* What clicking "Mitigate" will do for this address. A manual ban runs the
@@ -263,7 +274,9 @@
     "ttl expired": "mi.end.ttl", "manual unban": "mi.end.manual",
     "target left configured networks": "mi.end.left", "prefix left configured networks": "mi.end.left",
     "target is now whitelisted": "mi.end.wl", "prefix contains whitelisted member": "mi.end.wl",
-    "all scrubbing nodes lost": "mi.end.nodes"
+    "all scrubbing nodes lost": "mi.end.nodes",
+    /* api.js folds both whitelist reasons into one token */
+    whitelisted: "mi.end.wl"
   };
   function endOf(b) {
     if (b.state === "rejected") return ["elev", I.t("reject.label") + ": " + rejectWhy(b.reason)];
@@ -271,7 +284,7 @@
     /* the final tally stays on a withdrawn ban: the kernel's counters went
        with its rules, so this is the only answer to "how much did it catch" */
     if (b.method === "dataplane" && b.dataplane && b.dataplane.packets) text += " · " + I.t("mi.dropped", { n: I.abbr(b.dataplane.packets) });
-    return ["calm", text];
+    return ["calm", text, stale(b)];
   }
   /* A time the engine left unset arrives as year 1 (Go's zero time is not
      omitted from JSON), so only a positive instant counts. A refused manual
@@ -297,7 +310,7 @@
               b.manual ? h("span", { class: "at-tbl__muted", text: " · " + I.t("mi.origin.manual") }) : null]),
             /* a refused ban never had a method: nothing went up */
             h("td", { class: "mi-hist__method", text: b.state === "rejected" ? "—" : actName(b.method || "none") }),
-            h("td", {}, h("span", { class: "mi-end" }, [dot(end[0]), end[1]]))
+            h("td", {}, h("span", { class: "mi-end" }, [dot(end[0]), end[1], end[2] || null]))
           ]);
         }))
       ])));

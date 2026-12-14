@@ -57,6 +57,9 @@
     /* did the last poll reach the engine? Until one does, the top bar shows
        "no connection" rather than a duty light for a mode it has not read. */
     online: false,
+    /* when a poll last reached the engine (ms): the clock in the bar shows
+       this, not the moment the bar happened to be redrawn */
+    lastPollAt: 0,
     /* the tab each section was left on */
     lastTab: {},
     moreOpen: false,
@@ -358,8 +361,11 @@
         onclick: function () { actions.setSection(id); } }, item(sec.icon, I.t(sec.key), count)));
     });
     var moreItems = SECTIONS.filter(function (s) { return PHONE_BAR.indexOf(s.id) < 0; }).map(function (sec) {
-      return h("button", { class: "more-pop__item", attrs: { type: "button" }, dataset: { section: sec.id },
+      var it = h("button", { class: "more-pop__item", attrs: { type: "button" }, dataset: { section: sec.id },
         onclick: function () { actions.setSection(sec.id); } }, [w.icon(sec.icon), h("span", { text: I.t(sec.key) })]);
+      /* gated like the pills: before the first /status nothing gated shows */
+      if (!sectionViews(sec, API.getStatus()).length) it.hidden = true;
+      return it;
     });
     var pop = h("div", { class: "more-pop", id: "morePop", attrs: { hidden: "" } }, moreItems);
     var more = h("button", { class: "tabbar__item", id: "moreBtn", attrs: { type: "button", "aria-haspopup": "true", "aria-expanded": "false", "aria-controls": "morePop" },
@@ -384,15 +390,28 @@
     K.mount(document.getElementById("posturePill"), ctx.online
       ? K.postureChip(ctx.posture, function () { actions.setSection("attacks"); })
       : K.offlineChip());
+    /* the chip opens Settings on the tab that explains the mode, whichever
+       tab of Settings was open last */
     K.mount(document.getElementById("modeBadge"), ctx.online && s.dry_run
-      ? K.watchChip(function () { actions.setSection("settings"); })
+      ? K.watchChip(function () { actions.setView("settings"); document.getElementById("main").scrollTop = 0; })
       : []);
+
+    /* A lost engine, its return and a change of mode are said aloud. The chips
+       that show them are redrawn on every poll, so they are not a live region
+       themselves; the first draw only records where things stand. */
+    var now = { online: !!ctx.online, dry: !!s.dry_run }, was = state.last.shell, said = [];
+    if (was) {
+      if (was.online !== now.online) said.push(I.t(now.online ? "live.back" : "duty.offline"));
+      if (now.online && was.dry !== now.dry) said.push(I.t("se.mode") + ": " + I.t(now.dry ? "mode.dryrun" : "mode.live"));
+      if (said.length) announce(said.join(". "));
+    }
+    state.last.shell = now;
 
     /* the clock is the time of the last good poll; with no connection the dot
        greys and the time stays where the data stopped */
     var live = document.getElementById("liveInd");
     live.classList.toggle("is-down", !ctx.online);
-    if (ctx.online) document.getElementById("lastUpdated").textContent = I.time(new Date());
+    if (state.lastPollAt) document.getElementById("lastUpdated").textContent = I.time(new Date(state.lastPollAt));
     var stamp = document.getElementById("lastUpdated").textContent;
     live.querySelector(".live__txt").textContent = I.t(ctx.online ? "live.label" : "duty.offline");
     live.title = I.t(ctx.online ? "live.title" : "live.title.down", { t: stamp });
@@ -403,7 +422,8 @@
        unprotected) */
     var mitigating = API.getBans().active.filter(function (b) { return b.method && b.method !== "none"; }).length;
     var counts = { attacks: s.active_attacks || 0, bans: mitigating };
-    document.querySelectorAll(".nav__count").forEach(function (el) {
+    /* only the section counters: the Overview's cards use the same look */
+    document.querySelectorAll(".nav__count[data-count]").forEach(function (el) {
       var v = counts[el.dataset.count];
       el.textContent = I.num(v);
       el.classList.toggle("is-hot", el.dataset.count === "attacks" && v > 0);
@@ -501,12 +521,37 @@
   }
 
   /* ---------- actions ---------- */
+  /* Focus for a view that has just been opened: its chosen tab, else its
+     heading (every view's h1 takes focus from script, not from Tab). */
+  function focusView(v) {
+    var root = document.getElementById("view-" + v);
+    var t = root && (root.querySelector('[role="tab"][aria-selected="true"]') || root.querySelector("h1"));
+    if (t) t.focus({ preventScroll: true });
+  }
   var actions = {
     setView: function (v) {
+      var had = document.activeElement;
       state.view = v;
       state.lastTab[sectionOf(v).id] = v;
       setMore(false);
       renderView();
+      /* The control just used may have gone with the old view (a tab, a
+         card's button) or with the More sheet; focus then moves into the new
+         view instead of falling back to the start of the page. */
+      if (had && had !== document.body && (!had.isConnected || had.closest("[hidden]"))) focusView(v);
+    },
+    /* back from an attack's page: the list, with focus on that attack's card
+       when it is still there */
+    backToAttacks: function () {
+      var key = state.attackKey;
+      actions.setView("attacks");
+      var cards = document.querySelectorAll("#view-attacks [data-akey]");
+      for (var i = 0; i < cards.length; i++) {
+        if (cards[i].getAttribute("data-akey") !== key) continue;
+        var t = cards[i].querySelector('[data-act="open"]');
+        if (t) t.focus();
+        break;
+      }
     },
     /* a section opens on the tab it was left on, if that tab is still there */
     setSection: function (id) {
@@ -739,8 +784,15 @@
     /* A manual ban: the address's group ladder, from its first rung. The
        mitigation page has already shown the plan and had it confirmed. */
     ban: function (ip, done) {
+      /* a ban the address already has is only extended by the engine: the
+         toast says so, as the confirm did */
+      var held = null;
+      API.getBans().active.forEach(function (b) { if (b.target === ip) held = b; });
       API.ban(ip).then(function (res) {
-        if (res.ok) { K.toast(I.t("mi.man.ok", { t: ip }), "ok"); if (done) done(); }
+        if (res.ok) {
+          K.toast(held ? I.t("mi.man.extended", { t: ip, m: K.atk.actName(held.method || "none") }) : I.t("mi.man.ok", { t: ip }), "ok");
+          if (done) done();
+        }
         else K.toast(I.t("reject.label") + ": " + ({ whitelisted: I.t("reject.whitelisted"), outside_networks: I.t("reject.outside"), cap: I.t("reject.cap"), cross_tenant: I.t("reject.tenant") }[res.reason] || res.reason), "err");
         poll();
       });
@@ -764,7 +816,7 @@
   }
   function poll() {
     return API.refresh().then(function () {
-      state.online = true; pushBuf(Date.now()); render();
+      state.online = true; state.lastPollAt = Date.now(); pushBuf(state.lastPollAt); render();
     }, function (e) {
       if (w.console) w.console.warn("poll failed", e);
       state.online = false;
@@ -807,7 +859,7 @@
        system" is chosen) re-labels the switch and redraws the view, so the
        Settings choice it shows stays true */
     Theme.onChange(function () { buildShell(); renderShellDynamic(buildCtx()); renderView(); });
-    API.refresh().then(function () { state.online = true; prefill(); pushBuf(Date.now()); }).catch(function () {}).then(function () {
+    API.refresh().then(function () { state.online = true; state.lastPollAt = Date.now(); prefill(); pushBuf(state.lastPollAt); }).catch(function () {}).then(function () {
       render();
       setInterval(poll, API.POLL_MS);
       setInterval(tick, 1000);

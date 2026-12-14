@@ -15,7 +15,7 @@
     var sec = w.Views.section ? w.Views.section() : null;
     var right = [].concat(actions || [], sec ? [sec.tabs] : []);
     return h("div", { class: "view-head" }, [
-      h("div", {}, [h("h1", { class: "view-head__title", text: sec ? sec.title : title }), sub ? h("div", { class: "view-head__sub", text: sub }) : null]),
+      h("div", {}, [h("h1", { class: "view-head__title", attrs: { tabindex: "-1" }, text: sec ? sec.title : title }), sub ? h("div", { class: "view-head__sub", text: sub }) : null]),
       right.length ? h("div", { class: "view-head__actions" }, right) : null
     ]);
   }

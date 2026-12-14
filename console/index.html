@@ -36,9 +36,9 @@
       <div class="topbar__status">
         <!-- what is happening: calm, under attack, or no connection -->
         <span id="posturePill"></span>
-        <!-- the mode, shown only when it is watch-only. role=status, so a mode
-             change or a lost engine is announced. -->
-        <span id="modeBadge" role="status"></span>
+        <!-- the mode, shown only when it is watch-only. A change of mode or of
+             the connection is announced through #liveRegion (app.js), once. -->
+        <span id="modeBadge"></span>
       </div>
       <div class="topbar__right">
         <span class="live" id="liveInd">

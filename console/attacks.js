@@ -18,7 +18,8 @@
 
   /* ===================== reading an attack ===================== */
   function isGroup(a) { return a.scope === "group"; }
-  function endedMs(a) { return a.ended_at ? new Date(a.ended_at).getTime() : 0; }
+  /* a live attack's ended_at is Go's zero time (year 1), not absent */
+  function endedMs(a) { var ms = a.ended_at ? new Date(a.ended_at).getTime() : 0; return ms > 0 ? ms : 0; }
   function groupOf(ctx, name) {
     for (var i = 0; i < ctx.groups.length; i++) if (ctx.groups[i].name === name) return ctx.groups[i];
     return null;
@@ -68,7 +69,7 @@
      its attack, never before it. */
   function banOf(a, ctx) {
     if (isGroup(a)) return null;
-    var list = bansBy(ctx)[a.target] || [], t0 = startedMs(a) - 5000, t1 = a.active ? Infinity : endedMs(a) + 5000;
+    var list = bansBy(ctx)[a.target] || [], t0 = startedMs(a) - 5000, t1 = a.active ? Infinity : endedMs(a);
     for (var i = 0; i < list.length; i++) {
       var bs = new Date(list[i].started_at).getTime();
       if (bs >= t0 && bs <= t1) return list[i];
@@ -84,12 +85,22 @@
     var own = b && b.escalation && b.escalation.length;
     var esc = own ? b.escalation : a.escalation, step = own ? b.escalation_step : a.escalation_step;
     if (!esc || !esc.length) esc = [{ after_seconds: 0, action: "none" }];
-    return { esc: esc, step: Math.max(0, Math.min(step || 0, esc.length - 1)) };
+    /* the engine climbs a ladder from its ban's start, not the attack's */
+    var from = own ? new Date(b.started_at).getTime() : A.ladderFrom(a);
+    return { esc: esc, step: Math.max(0, Math.min(step || 0, esc.length - 1)), from: from };
   }
   /* How an ended attack ended: the method it was held with at the end, and
      why that stopped, from its ban while the engine still has it. */
-  var WHY = { "attack ended": "at.end.calm", "ttl expired": "at.end.ttl", "manual unban": "at.end.manual",
-              "target left configured networks": "at.end.left" };
+  var WHY = { "attack ended": "at.end.calm", "carpet attack ended": "at.end.calm", "ttl expired": "at.end.ttl",
+              "manual unban": "at.end.manual", "target left configured networks": "at.end.left",
+              "prefix left configured networks": "at.end.left", "all scrubbing nodes lost": "at.end.nodes",
+              /* api.js folds both whitelist reasons into one token */
+              whitelisted: "at.end.wl" };
+  /* why the engine fell back to another method, in the reader's language;
+     a reason this console does not know is shown as the engine wrote it */
+  var FB_WHY = { "primary announce rejected by peer": "at.fb.rejected",
+                 "primary announce rejected by peer during escalation": "at.fb.rejected",
+                 "all scrubbing nodes lost": "at.fb.nodes" };
   function endOf(a, ctx) {
     if (isGroup(a)) return { method: "none", note: I.t("at.rung.group") };
     var b = banOf(a, ctx);
@@ -139,7 +150,7 @@
     return 10 * p;
   }
   function withdrawBtn(a, ctx, large) {
-    return h("button", { class: "btn at-withdraw" + (large ? " is-lg" : ""), attrs: { type: "button" }, text: I.t("at.withdraw"),
+    return h("button", { class: "btn at-withdraw" + (large ? " is-lg" : ""), attrs: { type: "button", "data-act": "withdraw" }, text: I.t("at.withdraw"),
       onclick: function (e) { ctx.actions.withdraw(e.currentTarget, a.target, protOf(a, ctx)); } });
   }
   function openLabel(a) { return I.t(isGroup(a) ? "at.open.group" : "ov.at.open", { t: targetOf(a) }); }
@@ -217,13 +228,13 @@
     ].join(" · ");
     var acts = [];
     if (ctx.role === "operator" && !group && protOf(a, ctx) !== "none") acts.push(withdrawBtn(a, ctx));
-    return h("article", { class: "at-card", attrs: { "aria-label": I.t("at.card.aria", { t: targetName(a) }) } }, [
+    return h("article", { class: "at-card", attrs: { "aria-label": I.t("at.card.aria", { t: targetName(a) }), "data-akey": A.key(a) } }, [
       h("div", { class: "at-card__head" }, [
         h("div", { class: "at-card__id" }, [
           h("div", { class: "at-card__ip" + (group ? "" : " mono"), text: targetName(a) }),
           h("div", { class: "at-card__meta", text: meta })
         ]),
-        arrowBtn(openLabel(a), function () { ctx.actions.openAttack(a); })
+        arrowBtn(openLabel(a), function () { ctx.actions.openAttack(a); }, "open")
       ]),
       h("div", { class: "at-card__vec" }, [
         h("span", { class: "at-vec", text: I.label("attackType", a.classification.type) }),
@@ -395,12 +406,15 @@
       body = h("div", { class: "at-grid" }, shown.map(function (a) { return card(a, ctx); }));
     }
 
-    K.mount(root, [
-      V.viewHead(I.t("nav.attacks"), sub, act.length || rec.length ? [search] : null),
-      act.length || rec.length ? filterRow(ctx, act, rec) : null,
-      body,
-      rec.length ? endedCard(ctx, rec, rec.filter(match)) : null
-    ]);
+    /* the cards re-sort on every poll by how far over threshold they are */
+    K.keepFocus(root, function () {
+      K.mount(root, [
+        V.viewHead(I.t("nav.attacks"), sub, act.length || rec.length ? [search] : null),
+        act.length || rec.length ? filterRow(ctx, act, rec) : null,
+        body,
+        rec.length ? endedCard(ctx, rec, rec.filter(match)) : null
+      ]);
+    });
     /* a select or the search box keeps what the operator chose in it, and a
        reset has to show in them too: the state is written back as the truth */
     root.querySelectorAll("[data-filter]").forEach(function (el) {
@@ -427,7 +441,7 @@
 
   function crumbs(ctx, a) {
     return h("nav", { class: "at-crumbs", attrs: { "aria-label": I.t("at.p.crumbs") } }, [
-      h("button", { class: "at-crumbs__back", attrs: { type: "button" }, onclick: function () { ctx.actions.setView("attacks"); } },
+      h("button", { class: "at-crumbs__back", attrs: { type: "button" }, onclick: function () { ctx.actions.backToAttacks(); } },
         [w.icon("arrow-left"), h("span", { text: I.t("nav.attacks") })]),
       a ? h("span", { class: "at-crumbs__sep", attrs: { "aria-hidden": "true" }, text: "/" }) : null,
       a ? h("span", { class: isGroup(a) ? null : "mono", text: targetOf(a) }) : null
@@ -446,7 +460,7 @@
     if (ctx.role === "operator" && a.active && !group && protOf(a, ctx) !== "none") acts.push(withdrawBtn(a, ctx, true));
     return h("div", { class: "at-head" }, [
       h("div", { class: "at-head__main" }, [
-        h("h1", { class: "at-head__title" }, phrase(group ? "at.p.title.group" : "at.p.title", { type: type }, targetOf(a), !group)),
+        h("h1", { class: "at-head__title", attrs: { tabindex: "-1" } }, phrase(group ? "at.p.title.group" : "at.p.title", { type: type }, targetOf(a), !group)),
         h("div", { class: "at-head__pills" }, pills)
       ]),
       h("div", { class: "at-head__acts" }, acts)
@@ -525,7 +539,7 @@
     }
     var L = ladderOf(a, ctx), marks = [];
     for (var i = 0; i <= L.step; i++) {
-      var tm = t0 + L.esc[i].after_seconds * 1000, k = tm >= pts[0].t ? barAt(tm) : -1;
+      var tm = L.from + L.esc[i].after_seconds * 1000, k = tm >= pts[0].t ? barAt(tm) : -1;
       if (k >= 0) marks.push({ x: (k + 0.5) / n * 100, label: actName(L.esc[i].action) });
     }
     /* two rows of labels, so two rungs a minute apart do not print over each other */
@@ -651,7 +665,7 @@
     var rejected = a.ban_state === "rejected" || (e && e.ban && e.ban.state === "rejected");
     var last = isGroup(a) || rejected ? 0 : a.active ? L.esc.length - 1 : L.step;
     for (var i = 0; i <= last; i++) {
-      var st = L.esc[i], at = t0 + st.after_seconds * 1000, state = i < L.step || (!a.active && i === L.step) ? "done" : i === L.step ? "now" : "next";
+      var st = L.esc[i], at = L.from + st.after_seconds * 1000, state = i < L.step || (!a.active && i === L.step) ? "done" : i === L.step ? "now" : "next";
       var text = [];
       if (i === 0) text.push(detect);
       if (state === "now") {
@@ -725,17 +739,25 @@
       }
       kids2.push(h("pre", { class: "at-route mono", text: lines.join("\n") }));
     }
-    var L = ladderOf(a, ctx), since = startedMs(a) + L.esc[L.step].after_seconds * 1000, dry = ban ? ban.dry_run : a.dry_run;
+    var L = ladderOf(a, ctx), since = L.from + L.esc[L.step].after_seconds * 1000, dry = ban ? ban.dry_run : a.dry_run;
+    /* rules in a data plane that is itself watch-only drop nothing, whatever
+       the engine's own mode (a program adopted from a dry-run process) */
+    if (prot === "dataplane" && ctx.status.dataplane_dry_run) dry = true;
     var rows = [];
     if (prot === "dataplane") rows.push([I.t("at.mit.k.rules"), I.t(dry ? "at.mit.notinstalled" : "at.mit.installed", { t: I.time(new Date(since)) })]);
     else {
       var peers = ctx.status.bgp && ctx.status.bgp.neighbors ? ctx.status.bgp.neighbors : [];
       rows.push([I.t("at.mit.k.sent"), I.t(dry ? "at.mit.notsent" : "at.mit.sent", { t: I.time(new Date(since)) }), dry ? "elev" : null]);
-      rows.push([I.t("at.mit.k.peers"), peers.length ? peers.join(", ") : I.t("at.mit.nopeers"), null, peers.length > 0]);
+      /* only an admin token is told the BGP setup: for any other, no row
+         rather than a false "no neighbours" */
+      if (ctx.status.bgp) rows.push([I.t("at.mit.k.peers"), peers.length ? peers.join(", ") : I.t("at.mit.nopeers"), null, peers.length > 0]);
     }
     if (ban && ban.node) rows.push([I.t("at.mit.k.node"), ban.node, null, true]);
     if (ban && ban.expires_at) rows.push([I.t("at.mit.k.until"), I.t("at.mit.until", { t: I.time(new Date(ban.expires_at)) })]);
-    if (ban && ban.fell_back_from) rows.push([I.t("at.mit.k.fellback"), I.t("at.mit.fellback", { m: actName(ban.fell_back_from), why: ban.fell_back_reason || "" })]);
+    if (ban && ban.fell_back_from) {
+      var fb = FB_WHY[ban.fell_back_reason];
+      rows.push([I.t("at.mit.k.fellback"), I.t("at.mit.fellback", { m: actName(ban.fell_back_from), why: fb ? I.t(fb) : ban.fell_back_reason || "" })]);
+    }
     kids2.push(h("dl", { class: "at-kv" }, rows.map(function (row) {
       return h("div", { class: "at-kv__row" }, [
         h("dt", { text: row[0] }),
@@ -865,14 +887,18 @@
     var a = findAttack(ctx, ctx.state.attackKey);
     if (!a) {
       K.mount(root, [crumbs(ctx, null), h("section", { class: "ov-card at-calm" }, [
-        h("h1", { class: "at-calm__title", text: I.t("at.p.gone.title") }),
+        h("h1", { class: "at-calm__title", attrs: { tabindex: "-1" }, text: I.t("at.p.gone.title") }),
         h("p", { class: "ov-card__sub", text: I.t("at.p.gone.sub") }),
         h("div", {}, h("button", { class: "btn btn--ghost btn--sm", attrs: { type: "button" }, text: I.t("ov.at.all"), onclick: function () { ctx.actions.setView("attacks"); } }))
       ])]);
       return;
     }
+    /* the alarm about the data plane disagreeing with the mode, as on the
+       Overview and Mitigation: this page says what XDP does */
+    var dryB = V.dryRunBanner(ctx), alarm = dryB && dryB.className.indexOf("banner--dry-loud") >= 0 ? dryB : null;
     K.mount(root, [
       crumbs(ctx, a),
+      alarm,
       pageHead(a, ctx),
       h("div", { class: "ov-row" }, [force(a, ctx), why(a, ctx)]),
       h("div", { class: "ov-row" }, [steps(a, ctx), mitigation(a, ctx), sources(a, ctx)]),

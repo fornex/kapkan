@@ -189,6 +189,13 @@ table.tbl { width: 100%; border-collapse: collapse; font-size: var(--t-sm); }
 .tbl tbody tr { transition: background var(--dur-fast); }
 .tbl tbody tr.is-clickable { cursor: pointer; }
 .tbl tbody tr.is-clickable:hover { background: var(--hover); }
+/* Hostgroups: a row opens the group's settings in a row below it, which
+   owns its padding (the selectors outrank the .tbl first/last-cell ones) */
+.hg-tbl .target-cell { line-height: 1.35; }
+.hg-tbl .target-cell .ico { width: 14px; height: 14px; color: var(--muted); }
+.tbl.hg-tbl tbody tr.is-open { background: var(--surface-2); }
+.tbl.hg-tbl tbody tr.hg-detail td { padding: 0; background: var(--inset); border-bottom: 1px solid var(--border); }
+.hg-detail__body { padding: var(--s-5) var(--s-6); display: grid; gap: var(--s-5); }
 .tbl tbody tr.is-attack { background: var(--active-soft); }
 .tbl tbody tr.is-attack:hover { background: color-mix(in srgb, var(--active) 15%, transparent); }
 .tbl tbody tr:focus-visible { outline-offset: -2px; }
@@ -290,7 +297,7 @@ textarea.input { height: auto; padding: 8px 12px; }
 @keyframes toast-in { from { opacity: 0; transform: translateY(8px); } }
 
 /* confirm popover */
-.confirm { position: fixed; z-index: 150; background: var(--elevated); border: 1px solid var(--border-strong); border-radius: var(--r-lg); box-shadow: var(--shadow-2); padding: var(--s-4) var(--s-5); width: 300px; }
+.confirm { position: fixed; z-index: 150; background: var(--elevated); border: 1px solid var(--border-strong); border-radius: var(--r-lg); box-shadow: var(--shadow-2); padding: var(--s-4) var(--s-5); width: 300px; max-width: calc(100vw - 24px); }
 .confirm__title { font-weight: 500; color: var(--text-strong); margin-bottom: 6px; }
 .confirm__txt { font-size: var(--t-sm); color: var(--muted); margin-bottom: var(--s-3); text-wrap: pretty; }
 .confirm__actions { display: flex; gap: var(--s-2); justify-content: flex-end; }
@@ -302,6 +309,7 @@ textarea.input { height: auto; padding: 8px 12px; }
 .kv dt { color: var(--muted); }
 .kv dd { margin: 0; color: var(--text); font-variant-numeric: tabular-nums; }
 .kv dd.mono { font-family: var(--mono); font-size: var(--t-sm); }
+.kv__note { margin: 6px 0 0; max-width: 60ch; color: var(--muted); font-size: var(--t-sm); }
 
 .group-card { display: grid; gap: var(--s-4); }
 .group-card__head { display: flex; align-items: center; justify-content: space-between; gap: var(--s-3); flex-wrap: wrap; }

@@ -266,6 +266,14 @@ func TestLocaleParityRegistered(t *testing.T) {
 // (hs.*) — and four plurals: the further rules of a ban, the attacked
 // addresses nothing protects yet, the addresses diverted to a packet filter
 // and the hosts watched (672 − 52 + 105 = 725; 27 + 4 = 31).
+//
+// The review of the redesign added 12 more: the connection coming back (said
+// to a screen reader), how to leave watch-only (Settings), a manual
+// mitigation that only extends one in effect, why a host has no normal (its
+// group keeps one in total; outgoing not watched), two ways an attack's ban
+// ended (whitelisted, every packet filter lost), a protection that exists
+// only on paper, XDP that only watches, the outgoing attacks on the diagram,
+// and two reasons for a fallback (725 + 12 = 737).
 func TestLocaleParityParserSelfCheck(t *testing.T) {
 	en := loadCatalogs(t)[baseLocale]
 	for _, tc := range []struct {
@@ -276,7 +284,7 @@ func TestLocaleParityParserSelfCheck(t *testing.T) {
 		{"units", 0, 4},
 		{"plurals", 1, 31},
 		{"plurals", 0, 62},  // 31 keys × {one, other}: recentAttacks + edgeNodesUp, edgeWatchOnlyNodes, edgeReportingNodes, edgeActiveOnNodes, edgeBitingNodes + edgeH3ReadyNodes, edgeH3StillServing (E5.5) + edgeUnboundTokens (E6.7) + fourteen ov* (the Overview and its diagram) + four at* (the Attacks screens) + three mi* and hsWatched (Mitigation and Hosts)
-		{"strings", 0, 725}, // +23: nav.nodes, col.node, nd.*; +32: nav.edge, ed.* (E4.5); +12: ed.h3* (E5.5); +34: ed.tenant/placement + nav.edgenodes + en.* (E6.7 fleet); +36: ed.hist/srcs/ev/state (E6.7 history); +34: ed.lever.* (E6.8); +4: duty.* (the duty light); −13 +18: the redesigned top bar, tabs and theme; −14 +111 +33: the redesigned Overview and its diagram; −62 +155: the Attacks screens and an attack's page; −52 +105: the Mitigation and Hosts pages
+		{"strings", 0, 737}, // +23: nav.nodes, col.node, nd.*; +32: nav.edge, ed.* (E4.5); +12: ed.h3* (E5.5); +34: ed.tenant/placement + nav.edgenodes + en.* (E6.7 fleet); +36: ed.hist/srcs/ev/state (E6.7 history); +34: ed.lever.* (E6.8); +4: duty.* (the duty light); −13 +18: the redesigned top bar, tabs and theme; −14 +111 +33: the redesigned Overview and its diagram; −62 +155: the Attacks screens and an attack's page; −52 +105: the Mitigation and Hosts pages; +12: the redesign's review
 		{"enums", 1, 9},
 		{"enums", 0, 59}, // +16: edgeEventKind (E6.7)
 		{"enumsShort", 1, 1},

@@ -307,7 +307,8 @@ a { color: var(--accent-2); }
   min-width: 0;
   display: flex; flex-wrap: wrap; align-items: center; gap: 12px 24px;
   min-height: 84px;
-  padding: 16px var(--page-x);
+  /* viewport-fit=cover: in landscape on a notched phone the sides are unsafe */
+  padding: 16px max(var(--page-x), env(safe-area-inset-right, 0px)) 16px max(var(--page-x), env(safe-area-inset-left, 0px));
   background: var(--base);
   border-bottom: 1px solid var(--border);
   position: relative; z-index: 20;
@@ -382,9 +383,9 @@ a { color: var(--accent-2); }
 
 /* --- Main scroll region --- */
 .main { grid-area: main; min-width: 0; overflow-y: auto; overflow-x: hidden; position: relative; }
-.view { max-width: var(--page-max); margin: 0 auto; padding: 32px var(--page-x) 48px; }
+.view { max-width: var(--page-max); margin: 0 auto; padding: 32px max(var(--page-x), env(safe-area-inset-right, 0px)) 48px max(var(--page-x), env(safe-area-inset-left, 0px)); }
 .view[hidden] { display: none; }
-.updbanner-slot { max-width: var(--page-max); margin: 0 auto; padding: 24px var(--page-x) 0; }
+.updbanner-slot { max-width: var(--page-max); margin: 0 auto; padding: 24px max(var(--page-x), env(safe-area-inset-right, 0px)) 0 max(var(--page-x), env(safe-area-inset-left, 0px)); }
 .updbanner-slot .banner { margin-bottom: 0; }
 
 .view-head { display: flex; align-items: flex-end; justify-content: space-between; gap: var(--s-4); margin-bottom: var(--s-5); flex-wrap: wrap; }
@@ -458,9 +459,12 @@ button.chip:hover { box-shadow: inset 0 0 0 1px currentColor; }
 @keyframes blink { 0%,100% { opacity: 1; } 50% { opacity: .35; } }
 
 /* Segmented control and section tabs: a pill track, the chosen one in ink */
+/* The track's radius is half its one-line height (button + 4px padding +
+   1px border, each side), not a pill: wrapped to two lines, a pill would
+   turn into a stadium and clip the corner buttons. */
 .seg {
   display: inline-flex; flex-wrap: wrap; gap: 2px; padding: 4px;
-  border-radius: var(--r-pill); background: var(--inset); border: 1px solid var(--border);
+  border-radius: 21px; background: var(--inset); border: 1px solid var(--border);
 }
 .seg__btn {
   height: 32px; padding: 0 14px; border: 0; border-radius: var(--r-pill);
@@ -471,6 +475,7 @@ button.chip:hover { box-shadow: inset 0 0 0 1px currentColor; }
 }
 .seg__btn:hover { color: var(--text); }
 .seg__btn.is-on { background: var(--ink-fill); color: var(--on-ink); }
+.seg--tabs { border-radius: 23px; }
 .seg--tabs .seg__btn { height: 36px; padding: 0 16px; }
 
 .btn {
@@ -562,7 +567,7 @@ button.chip:hover { box-shadow: inset 0 0 0 1px currentColor; }
   .view-head__title { font-size: 24px; line-height: 32px; }
   .tabbar {
     display: grid; grid-template-columns: repeat(4, minmax(0, 1fr));
-    padding: 8px 8px calc(8px + env(safe-area-inset-bottom, 0px));
+    padding: 8px max(8px, env(safe-area-inset-right, 0px)) calc(8px + env(safe-area-inset-bottom, 0px)) max(8px, env(safe-area-inset-left, 0px));
     background: var(--base); border-top: 1px solid var(--border);
   }
 }

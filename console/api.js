@@ -203,23 +203,40 @@
        - prefer the matching active Ban's escalation + step;
        - else use the owning group's configured ladder and derive the step from
          elapsed time since started_at (mirrors the engine's rung advancement). */
+  /* A time the engine left unset arrives as year 1 (Go's zero time is not
+     omitted from JSON, and the string is truthy), so only a positive instant
+     counts. */
+  function msOf(t) { var ms = t ? new Date(t).getTime() : NaN; return ms > 0 ? ms : 0; }
+  var ALERT_ONLY = [{ after_seconds: 0, action: "none" }];
   function deriveEscalation(a, groups, bansRaw) {
     /* a group's summed traffic names no address to act on: the engine never
        mitigates a group attack, so its ladder is the alert alone */
-    if (a.scope === "group") return { escalation: [{ after_seconds: 0, action: "none" }], step: 0, ban: null };
-    var ban = null, i;
+    if (a.scope === "group") return { escalation: ALERT_ONLY, step: 0, ban: null };
+    /* The ban in effect for the address. The engine keeps one ban per
+       address, so for an ended attack the active one may be a later attack's:
+       it is this attack's only if it started within this attack's window. */
+    var ban = null, i, t0 = msOf(a.started_at) - 5000, t1 = a.active ? Infinity : msOf(a.ended_at);
     for (i = 0; i < bansRaw.length; i++) {
-      if (bansRaw[i].target === a.target && bansRaw[i].state === "active") { ban = bansRaw[i]; break; }
+      var b = bansRaw[i];
+      if (b.target !== a.target || b.state !== "active") continue;
+      if (!a.active) { var bs = msOf(b.started_at); if (bs < t0 || bs > t1) continue; }
+      ban = b; break;
     }
     if (ban && ban.escalation && ban.escalation.length) {
       return { escalation: ban.escalation, step: ban.escalation_step || 0, ban: ban };
     }
+    /* a carpet attack is mitigated only by a carpet ban (carpet.mitigation),
+       never by its group's ladder */
+    if (a.scope === "prefix") return { escalation: ALERT_ONLY, step: 0, ban: null };
     var grp = null;
     for (i = 0; i < groups.length; i++) if (groups[i].name === a.group) { grp = groups[i]; break; }
+    /* a group that does not ban, or a ban the engine refused: nothing went
+       up, so the ladder is the alert alone, not the one configured */
+    if ((grp && !grp.ban_enabled) || a.ban_state === "rejected") return { escalation: ALERT_ONLY, step: 0, ban: null };
     var esc = grp && grp.escalation && grp.escalation.length ? grp.escalation : null;
     if (!esc) return { escalation: [{ after_seconds: 0, action: a.method || "none" }], step: 0, ban: null };
-    var endMs = a.ended_at ? new Date(a.ended_at).getTime() : Date.now();
-    var elapsed = (endMs - new Date(a.started_at).getTime()) / 1000;
+    var endMs = a.active ? Date.now() : (msOf(a.ended_at) || Date.now());
+    var elapsed = (endMs - msOf(a.started_at)) / 1000;
     var step = 0;
     for (i = 0; i < esc.length; i++) if (elapsed >= esc[i].after_seconds) step = i;
     return { escalation: esc, step: step, ban: null };
@@ -229,6 +246,8 @@
     var d = deriveEscalation(a, groups, bansRaw);
     var out = {
       scope: a.scope, target: a.target, group: a.group, direction: a.direction,
+      /* a carpet attack's CIDR and how many of its hosts carry attack traffic */
+      prefix: a.prefix || null, hosts: a.hosts || 0,
       metric: a.metric, rate: a.rate, threshold: a.threshold, rates: a.rates || {},
       active: !!a.active, ban_state: a.ban_state, method: a.method, route: a.route,
       flowspec: a.flowspec ? mapFlowspec(a.flowspec) : null,
@@ -240,6 +259,8 @@
       classification: a.classification || { type: "mixed", confidence: 0 },
       reason: a.reason || null,
       escalation: d.escalation, escalation_step: d.step,
+      /* the engine climbs the ladder from its ban's start */
+      escalation_from: d.ban ? d.ban.started_at : null,
       /* recent table reads peak_rate; the API exposes the last measurement
          (rate), not a stored peak — surface it until /api/v1/traffic lands. */
       peak_rate: a.rate

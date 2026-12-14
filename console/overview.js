@@ -19,6 +19,17 @@
   /* the protection rows, mildest first; "none" is the empty part of the ring */
   var PROT_ROWS = ["none", "flowspec", "dataplane", "divert", "blackhole"];
 
+  /* a time the engine left unset arrives as year 1, not absent */
+  function msOf(t) { var ms = t ? new Date(t).getTime() : 0; return ms > 0 ? ms : 0; }
+  /* Whether a protection exists only on paper: the engine is watch-only, the
+     ban (or attack) was made in watch-only, or it is XDP and the data plane
+     itself only watches. Such a ban carries its method, but nothing went out
+     and nothing is dropped. */
+  function onPaper(p, x, ctx) {
+    if (!p || p === "none") return false;
+    return !!(ctx.dryRun || (x && x.dry_run) || (p === "dataplane" && ctx.status.dataplane_dry_run));
+  }
+
   /* a span of time as one big number and its unit: minutes, hours, days */
   function spanParts(sec) {
     sec = Math.max(0, sec);
@@ -33,6 +44,8 @@
     ]);
   }
   function goSection(ctx, id) { return function () { ctx.actions.setSection(id); }; }
+  /* a carpet ban: a prefix wider than one address (api.js keeps "/NN") */
+  function isPrefixBan(b) { return !!b.prefix && b.prefix !== "/32" && b.prefix !== "/128"; }
 
   /* ===================== the hero ===================== */
   function hero(ctx) {
@@ -57,7 +70,7 @@
     var left = h("div", { class: "hero__main" }, [
       h("div", { class: "hero__lead" }, [h("span", { class: "hero__dot is-attack", attrs: { "aria-hidden": "true" } }), I.t("ov.hero.since", { t: I.time(new Date(first)) })]),
       h("div", {}, [
-        h("h1", { class: "hero__title", id: "ov-hero-title", text: groupScoped ? I.plural(n, "ovHeroAttacks") : I.plural(n, "ovHeroTargets") }),
+        h("h1", { class: "hero__title", id: "ov-hero-title", attrs: { tabindex: "-1" }, text: groupScoped ? I.plural(n, "ovHeroAttacks") : I.plural(n, "ovHeroTargets") }),
         h("p", { class: "hero__sub", text: sub })
       ]),
       h("div", { class: "hero__nums" }, [
@@ -143,7 +156,7 @@
     var left = h("div", { class: "hero__main" }, [
       h("div", { class: "hero__lead", text: I.t(lastEnd ? "ov.calm.lead" : "ov.calm.lead.start", { t: I.duration(quietSec) }) }),
       h("div", {}, [
-        h("h1", { class: "hero__title", id: "ov-hero-title", text: I.t("ov.calm.title") }),
+        h("h1", { class: "hero__title", id: "ov-hero-title", attrs: { tabindex: "-1" }, text: I.t("ov.calm.title") }),
         h("p", { class: "hero__sub", text: sub })
       ]),
       h("div", { class: "hero__nums" }, [
@@ -174,7 +187,10 @@
       kids.push(h("p", { class: "hero__note", text: I.t("ov.plan.nogroups") }));
       return h("div", { class: "hero__panel" }, kids);
     }
-    var steps = g.escalation && g.escalation.length ? g.escalation : [{ after_seconds: 0, action: g.mitigation || "none" }];
+    /* a group that does not ban (ban: false, or calculation: total) only
+       reports, whatever ladder it has configured */
+    var steps = !g.ban_enabled ? [{ after_seconds: 0, action: "none" }]
+      : g.escalation && g.escalation.length ? g.escalation : [{ after_seconds: 0, action: g.mitigation || "none" }];
     var notify = ctx.status.notify || {};
     var via = Object.keys(notify).filter(function (k) { return notify[k]; }).map(function (k) { return k.charAt(0).toUpperCase() + k.slice(1); });
     kids.push(h("ol", { class: "plan" }, steps.map(function (s) {
@@ -196,36 +212,47 @@
 
   /* ===================== the chronicle =====================
      What Kapkan did and when, newest first, rebuilt each poll from the attacks
-     and bans the console already holds: a detection, every rung the ladder
-     reached (start + its after_seconds), an attack's end and a ban withdrawn.
-     Nothing here is inferred beyond those timestamps. */
+     and bans the console already holds: a detection, every rung a ban reached
+     (the ban's start + the rung's after_seconds), an attack's end and a ban
+     withdrawn. Nothing here is inferred beyond those timestamps. */
   var JR_MAX = 7;
   function chronicle(ctx) {
     var ev = [];
+    /* o keeps the order of events with the same time: newest first, so a
+       rung shows above the detection it follows */
+    function add(e) { e.o = ev.length; ev.push(e); }
     ctx.attacks.active.concat(ctx.attacks.recent).forEach(function (a) {
       var t0 = startedMs(a), tgt = targetOf(a), esc = a.escalation || [], step = a.escalation_step || 0;
       var m = mult(a);
       var detail = (m != null ? I.t("ov.jr.detected.d", { mult: multText(m), metric: a.metric || "", group: a.group || "" }) : "");
       if (esc.length && esc[0].action === "none" && step === 0 && a.active) detail += " · " + I.t("ov.jr.alertonly");
-      ev.push({ t: t0, tone: "attack", lead: I.t("ov.jr.detected", { type: I.label("attackType", a.classification.type) }), ip: tgt, detail: detail });
-      for (var i = 1; i <= Math.min(step, esc.length - 1); i++) {
-        var act = esc[i].action;
-        ev.push({ t: t0 + esc[i].after_seconds * 1000, tone: actTone(act), lead: I.t("ov.jr.rung", { action: actName(act) }), ip: tgt,
-          detail: (ACT[act] ? I.t(ACT[act].now) : "") + " · " + I.t("ov.jr.step", { i: I.num(i + 1), n: I.num(esc.length) }) });
-      }
-      if (!a.active && a.ended_at) {
-        var t1 = new Date(a.ended_at).getTime();
-        ev.push({ t: t1, tone: "calm", lead: I.t("ov.jr.ended"), ip: tgt,
+      add({ t: t0, tone: "attack", lead: I.t("ov.jr.detected", { type: I.label("attackType", a.classification.type) }), ip: tgt, detail: detail });
+      var t1 = a.active ? 0 : msOf(a.ended_at);
+      if (t1) {
+        add({ t: t1, tone: "calm", lead: I.t("ov.jr.ended"), ip: tgt,
           detail: I.label("attackType", a.classification.type) + " · " + I.duration((t1 - t0) / 1000) });
       }
     });
-    ctx.bans.history.forEach(function (b) {
-      if (!b.withdrawn_at) return;
-      var t = new Date(b.withdrawn_at).getTime();
-      if (!(t > 0)) return;
-      ev.push({ t: t, tone: "calm", lead: I.t("ov.jr.withdrawn"), ip: b.target, detail: b.method ? actName(b.method) : "" });
+    /* The rungs come from the bans, not from the attacks: the engine climbs a
+       ladder from its ban's start, a ban can outlive its attack or be shared
+       by an attack in each direction, and an attack that got no ban reached
+       no rung at all. The alert rung is the detection itself. */
+    ctx.bans.active.concat(ctx.bans.history).forEach(function (b) {
+      var esc = b.escalation || [], tb = msOf(b.started_at), ip = isPrefixBan(b) ? b.target + b.prefix : b.target;
+      if (!tb || !esc.length || b.state === "rejected") return;
+      var step = Math.max(0, Math.min(b.escalation_step || 0, esc.length - 1));
+      for (var i = 0; i <= step; i++) {
+        /* the rung in place is the method the engine used, after any fallback */
+        var act = i === step && b.method ? b.method : esc[i].action;
+        if (!act || act === "none") continue;
+        add({ t: tb + esc[i].after_seconds * 1000, tone: actTone(act), lead: I.t("ov.jr.rung", { action: actName(act) }), ip: ip,
+          detail: (onPaper(act, b, ctx) ? I.t("ov.now.dry") : ACT[act] ? I.t(ACT[act].now) : "") + " · " + I.t("ov.jr.step", { i: I.num(i + 1), n: I.num(esc.length) }) });
+      }
+      /* a ban that stayed on the alert rung dropped nothing: no lifting to report */
+      var tw = msOf(b.withdrawn_at);
+      if (tw && b.method && b.method !== "none") add({ t: tw, tone: "calm", lead: I.t("ov.jr.withdrawn"), ip: ip, detail: actName(b.method) });
     });
-    ev.sort(function (a, b) { return b.t - a.t; });
+    ev.sort(function (a, b) { return (b.t - a.t) || (b.o - a.o); });
     var shown = ev.slice(0, JR_MAX);
 
     var head = h("div", { class: "ov-card__head" }, [
@@ -264,11 +291,17 @@
     var now = unit === "pps" ? ctx.agg.in_pps : ctx.agg.in_mbps;
     var fmt = unit === "pps" ? function (v) { return I.pps(v); } : function (v) { return I.mbps(v); };
 
-    var base = 0;
+    /* "Usually": the learned normals, plus what the hosts without one carry
+       now — their usual is unknown, so they count as usual. The normals alone
+       would compare part of the traffic with all of it, and read every host
+       still learning (all of them after a restart) as a surge. */
+    var base = 0, known = 0;
     ctx.hosts.forEach(function (x) {
       if (!x.baseline) return;
       base += unit === "pps" ? (x.baseline.pps || 0) : (x.baseline.mbps || 0);
+      known += unit === "pps" ? (x.rates.pps || 0) : (x.rates.mbps || 0);
     });
+    if (base > 0) base += Math.max(0, now - known);
 
     var chip = null;
     if (base > 0) {
@@ -404,13 +437,13 @@
       }));
       var rsub = nx
         ? h("div", { class: "atk__sub" }, [I.t("ov.prot.nextin", { action: actName(nx.action) }) + " ", countdown(nx.atMs)])
-        : h("div", { class: "atk__sub", text: ACT[prot] ? I.t(ACT[prot].now) : "" });
+        : h("div", { class: "atk__sub", text: onPaper(prot, a, ctx) ? I.t("ov.now.dry") : ACT[prot] ? I.t(ACT[prot].now) : "" });
       var actions = [];
       if (ctx.role === "operator" && prot !== "none") {
-        actions.push(h("button", { class: "btn btn--sm atk__withdraw", attrs: { type: "button" }, onclick: function (e) { ctx.actions.withdraw(e.currentTarget, a.target); }, text: I.t("ac.withdraw") }));
+        actions.push(h("button", { class: "btn btn--sm atk__withdraw", attrs: { type: "button", "data-act": "withdraw" }, onclick: function (e) { ctx.actions.withdraw(e.currentTarget, a.target, prot); }, text: I.t("ac.withdraw") }));
       }
-      actions.push(arrowBtn(I.t("ov.at.open", { t: targetOf(a) }), function () { ctx.actions.openAttack(a); }));
-      return h("div", { class: "atk" }, [
+      actions.push(arrowBtn(I.t("ov.at.open", { t: targetOf(a) }), function () { ctx.actions.openAttack(a); }, "open"));
+      return h("div", { class: "atk", attrs: { "data-akey": K.atk.key(a) } }, [
         h("div", {}, [h("div", { class: "atk__ip mono", text: targetOf(a) }), h("div", { class: "atk__sub", text: (a.scope === "group" ? I.label("scope", "group") : a.group) + " · " + I.label("direction", a.direction) })]),
         h("div", {}, [h("div", { class: "atk__vec", text: I.label("attackType", a.classification.type) }), h("div", { class: "atk__sub", text: vline })]),
         h("div", {}, [h("div", { class: "atk__mag", text: m != null ? multText(m) + "×" : "—" }),
@@ -457,7 +490,7 @@
     row(I.t("ov.hl.flows"), fps > 0 ? "calm" : "elev", fps > 0 ? I.fps(fps) : I.t("ov.hl.flows.none"), fps > 0 ? I.plural(withTraffic, "ovHlTrafficHosts") : null);
     var dp = s.dataplane;
     if (dp) {
-      var ifaces = (dp.interfaces || []).map(function (x) { return x.name; }).filter(Boolean).join(", ");
+      var ifaces = (dp.interfaces || []).map(function (x) { return x.interface; }).filter(Boolean).join(", ");
       var dpVal = !dp.enabled ? I.t("ov.hl.xdp.off") : dp.degraded ? I.t("ov.hl.xdp.degraded") : dp.dry_run ? I.t("ov.hl.xdp.watch") : I.t("ov.hl.xdp.on");
       row("XDP", !dp.enabled ? "muted" : dp.degraded || dp.dry_run ? "elev" : "calm", dpVal,
         dp.enabled ? I.t("ov.hl.xdp.ifaces", { list: ifaces || "—", a: I.num(dp.attached || 0), c: I.num(dp.configured || 0) }) : null);
@@ -468,7 +501,9 @@
     fleetRow(row, I.t("nav.edgenodes"), s.edge_nodes_total, ctx.state.edgeInv);
     if (s.version) {
       var upd = s.update_available && s.latest_version;
-      row(I.t("se.version"), upd ? "accent" : "calm",
+      /* the update check is opt-in and /status does not say whether it ran,
+         so "no update" is not a measurement: the dot stays neutral */
+      row(I.t("se.version"), upd ? "accent" : "muted",
         upd ? I.t("ov.hl.update", { v: s.version, latest: s.latest_version }) : s.version,
         upd && s.latest_url ? h("a", { href: s.latest_url, target: "_blank", rel: "noopener", text: I.t("ov.hl.whatsnew", { v: s.latest_version }) }) : null);
     }
@@ -544,14 +579,20 @@
     var bgp = s.bgp || {}, peers = bgp.neighbors || [], hasBgp = peers.length > 0;
     var dp = s.dataplane, inline = !!(dp && dp.enabled);
     var nScrub = s.nodes_total || 0, nEdge = s.edge_nodes_total || 0;
-    var act = ctx.attacks.active, dry = ctx.dryRun;
+    /* The pipe carries inbound traffic. An outgoing attack (a host of ours
+       sending one) is not in it: it is named on the networks instead. */
+    var all = ctx.attacks.active, dry = ctx.dryRun;
+    var act = all.filter(function (a) { return a.direction !== "outgoing"; }), nOut = all.length - act.length;
+    /* XDP rules in a data plane that only watches drop nothing */
+    var xdpWatch = !!s.dataplane_dry_run;
     var fmt = function (v) { return I.mbps(v); };
     function mbpsOf(a) { return (a.rates && a.rates.mbps) || 0; }
 
     /* where each attacked address's traffic ends, by its mitigation */
     var drop = { router: 0, xdp: 0, divert: 0 }, routerActs = [], down = [], reaching = [], diverted = 0, announced = {};
     act.forEach(function (a) {
-      var p = dry ? "none" : protOf(a, ctx);
+      var p = protOf(a, ctx);
+      if (onPaper(p, a, ctx)) p = "none";
       if (p === "blackhole" || p === "flowspec") {
         drop.router += mbpsOf(a);
         if (routerActs.indexOf(p) < 0) routerActs.push(p);
@@ -599,13 +640,13 @@
       h("div", { class: "sch__kapkan" }, [w.icon("brandmark"), h("span", {}, [h("b", { text: "Kapkan" }), " ", h("span", { class: "sch__mono", text: bgp.router_id || "" })])]),
       h("span", { class: "sch__sub", text: inline ? I.t("ov.sch.inline") : I.t("ov.sch.oob") }),
       h("span", { class: "sch__sub", text: inline
-        ? I.t("ov.sch.xdp", { list: (dp.interfaces || []).map(function (x) { return x.name; }).filter(Boolean).join(", ") || "—" })
+        ? I.t("ov.sch.xdp", { list: (dp.interfaces || []).map(function (x) { return x.interface; }).filter(Boolean).join(", ") || "—" })
         : I.t(hasBgp ? "ov.sch.bgp.yes" : "ov.sch.bgp.no") })
     ];
     if (inline) kids.push(schBox(kX, SCH.ROW, kW, "is-night", kapkanKids));
     else kids.push(schBox(oX, SCH.BELOW, oW, "is-night", kapkanKids));
     var netState;
-    if (!attack) netState = h("span", { class: "sch__sub is-calm", text: I.t("ov.sch.net.calm") });
+    if (!attack) netState = nOut ? null : h("span", { class: "sch__sub is-calm", text: I.t("ov.sch.net.calm") });
     else if (reaching.length) netState = h("span", { class: "sch__sub is-attack", text: reaching.length === 1 ? I.t("ov.sch.net.reaches", { t: reaching[0] }) : I.plural(reaching.length, "ovSchReachesN") });
     else netState = h("span", { class: "sch__sub is-calm", text: I.t("ov.sch.net.stopped") });
     var netKids = [h("b", { text: I.t("ov.sch.networks") }),
@@ -615,6 +656,7 @@
       netKids.push(h("span", { class: "sch__sub", text: !down.length ? I.t("ov.sch.net.allup")
         : down.length === 1 ? I.t("ov.sch.net.down1", { t: down[0] }) : I.plural(down.length, "ovSchDownN") }));
     }
+    if (nOut) netKids.push(h("span", { class: "sch__sub is-attack", text: I.t("ov.sch.net.out", { n: I.num(nOut) }) }));
     kids.push(schBox(1120, SCH.ROW, 208, "", netKids));
 
     /* what was dropped where, over the node that drops it */
@@ -626,7 +668,8 @@
         paths.push({ d: "M 440 64 L 440 93", cls: "is-attack" });
       }
       if (inline) {
-        kids.push(schBadge(kX + kW / 2, 340, "is-xdp", drop.xdp > 0 ? I.t("ov.sch.dropped", { what: actName("dataplane"), v: fmt(drop.xdp) }) : I.t("ov.sch.xdp.ready")));
+        kids.push(schBadge(kX + kW / 2, 340, xdpWatch ? "is-watch" : "is-xdp", xdpWatch ? I.t("ov.sch.xdp.watch")
+          : drop.xdp > 0 ? I.t("ov.sch.dropped", { what: actName("dataplane"), v: fmt(drop.xdp) }) : I.t("ov.sch.xdp.ready")));
         paths.push({ d: "M " + (kX + kW / 2) + " 64 L " + (kX + kW / 2) + " 93", cls: "is-xdp" });
       }
     }
@@ -667,7 +710,7 @@
       if (!hasBgp && !nScrub) {
         /* nothing to steer: what Kapkan does is tell the person on call */
         var notify = s.notify || {}, via = Object.keys(notify).filter(function (k) { return notify[k]; }).map(function (k) { return k.charAt(0).toUpperCase() + k.slice(1); });
-        var lastAlert = act.concat(ctx.attacks.recent).reduce(function (m, a) { return Math.max(m, startedMs(a)); }, 0);
+        var lastAlert = all.concat(ctx.attacks.recent).reduce(function (m, a) { return Math.max(m, startedMs(a)); }, 0);
         paths.push({ d: "M 700 372 L 756 372", arrow: true });
         kids.push(schText(706, 350, 60, "sch__ctl", I.t("ov.sch.alerts")));
         kids.push(schBox(760, SCH.BELOW, 260, "is-sunk", [
@@ -730,12 +773,15 @@
        about the data plane disagreeing with it, and the filter bypass */
     var dry = V.dryRunBanner(ctx);
     var alarms = [dry && dry.className.indexOf("banner--dry-loud") >= 0 ? dry : null, V.filterBypassBanner(ctx)];
-    K.mount(root, alarms.concat([
-      h("div", { class: "ov-row" }, [hero(ctx), chronicle(ctx)]),
-      h("div", { class: "ov-row" }, [traffic(ctx), stats(ctx)]),
-      h("div", { class: "ov-row" }, [activeAttacks(ctx), health(ctx)]),
-      scheme(ctx)
-    ]));
+    /* the attacks re-sort on every poll by how far over threshold they are */
+    K.keepFocus(root, function () {
+      K.mount(root, alarms.concat([
+        h("div", { class: "ov-row" }, [hero(ctx), chronicle(ctx)]),
+        h("div", { class: "ov-row" }, [traffic(ctx), stats(ctx)]),
+        h("div", { class: "ov-row" }, [activeAttacks(ctx), health(ctx)]),
+        scheme(ctx)
+      ]));
+    });
     fitScheme(root);
   }
   /* The diagram's plane is 1328px; a card a little narrower scales it down to

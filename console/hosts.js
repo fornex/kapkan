@@ -95,11 +95,22 @@
       : I.t("hs.spark.none");
     return h("div", { class: "hs-spark", attrs: { role: "img", "aria-label": aria } }, kids);
   }
+  /* Why a host has no normal yet. The engine learns one per host and
+     direction only where it judges that host: never for a member of a
+     calculation: total group (the group's sum has the normal), and never for
+     a direction the group sets no thresholds for. (A whitelisted host is not
+     judged either, but /hosts does not say which ones are.) */
+  function noNormKey(g, out) {
+    if (!g || !g.baseline) return "hs.norm.off";
+    if (g.calc === "total") return "hs.norm.total";
+    if (out && !g.thresholds_out) return "hs.norm.noout";
+    return "hs.norm.learning";
+  }
   /* now against the host's learned normal, in the chosen unit */
-  function normCell(cur, norm, g, hot, M) {
+  function normCell(cur, norm, g, hot, M, out) {
     if (norm == null) return h("div", { class: "hs-norm" }, [
       h("div", { class: "hs-norm__x is-none", text: "—" }),
-      h("div", { class: "hs-norm__sub", text: I.t(g && g.baseline ? "hs.norm.learning" : "hs.norm.off") })
+      h("div", { class: "hs-norm__sub", text: I.t(noNormKey(g, out)) })
     ]);
     var ratio = norm > 0 ? cur / norm : null;
     return h("div", { class: "hs-norm" }, [
@@ -162,7 +173,7 @@
         h("span", { class: "hs-rank mono", text: I.num(i + 1) }),
         h("div", { class: "hs-id" }, [h("div", { class: "hs-ip mono", text: x.target }), h("div", { class: "hs-grp", text: I.t("at.card.group", { g: x.group }) })]),
         spark(ctx, x, dir, M, norm),
-        normCell(r[M.field] || 0, norm, g, !!own, M),
+        normCell(r[M.field] || 0, norm, g, !!own, M, out),
         trafficCell(r, key),
         h("div", { class: "hs-state" }, stateCell(ctx, own, other)),
         h("button", { class: "icon-btn icon-btn--sm hs-exp", attrs: { type: "button", "aria-expanded": String(open),

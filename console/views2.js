@@ -50,13 +50,13 @@
         h("td", {}, K.badge(g.ban_enabled ? "badge--calm" : "badge--muted", g.ban_enabled ? I.t("common.enabled") : I.t("common.disabled"))),
         h("td", { class: "mono", text: g.baseline ? "×" + g.baseline.factor : "—" })
       ]));
-      if (expanded) rows.push(h("tr", { class: "attack-detail-row" }, h("td", { attrs: { colspan: "5" } }, h("div", { class: "attack-card__body" }, groupBody(g)))));
+      if (expanded) rows.push(h("tr", { class: "hg-detail" }, h("td", { attrs: { colspan: "5" } }, h("div", { class: "hg-detail__body" }, groupBody(g)))));
     });
     function hgth(k) { return h("th", { text: I.t(k) }); }
     K.mount(root, [
       V.viewHead(I.t("nav.hostgroups"), null),
       h("div", { class: "banner banner--info" }, [w.icon("lock"), h("span", { class: "banner__txt", text: I.t("hg.readonly") })]),
-      h("div", { class: "card" }, h("div", { class: "tablewrap" }, h("table", { class: "tbl attacks-tbl" }, [
+      h("div", { class: "card" }, h("div", { class: "tablewrap" }, h("table", { class: "tbl hg-tbl" }, [
         h("thead", {}, h("tr", {}, [hgth("col.group"), hgth("hg.calc"), hgth("col.method"), hgth("hg.banenabled"), hgth("hg.baseline")])),
         h("tbody", {}, rows)
       ])))
@@ -189,7 +189,7 @@
     var statusCard = h("div", { class: "card" }, [
       h("div", { class: "card__head" }, h("div", { class: "card__title" }, [w.icon("activity"), h("span", { text: I.t("se.status") })])),
       h("div", { class: "card__body" }, h("dl", { class: "kv" }, [
-        h("dt", { text: I.t("se.mode") }), h("dd", {}, K.modeBadge(s.dry_run)),
+        h("dt", { text: I.t("se.mode") }), h("dd", {}, [K.modeBadge(s.dry_run), s.dry_run ? h("p", { class: "kv__note", text: I.t("se.mode.howto") }) : null]),
         h("dt", { text: I.t("se.uptime") }), h("dd", { class: "mono", text: I.duration(s.uptime_seconds) }),
         h("dt", { text: I.t("se.version") }), h("dd", { class: "mono", text: s.version || I.t("common.na") })
       ]))
