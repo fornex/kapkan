@@ -19,6 +19,8 @@ security-relevant.
 
 ## [Unreleased]
 
+## [1.9.1] - 2026-12-14
+
 ### Security
 
 - **Built with Go 1.26.12**, which fixes five reachable standard-library advisories (`net/http`
