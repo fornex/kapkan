@@ -621,12 +621,14 @@ func TestSteadyHostNotFlaggedAfterWarmup(t *testing.T) {
 }
 
 // TestBaselineGapRestartsWait: until the level is learned, a sample after a
-// gap starts the full-window wait and warm-up again, so neither a climb after
-// the gap nor a warm-up counted from a long-gone sample can seed detection.
+// pause starts the full-window wait and warm-up again, so neither a climb
+// after the pause nor a warm-up counted from a long-gone sample can seed
+// detection.
 func TestBaselineGapRestartsWait(t *testing.T) {
 	bc := baselineSettings(3, 3600, 60, 100)
 	var b baselineState
 	b.learn(Rates{PPS: 200}, bc, 1000, 5) // one blip
+	b.pause()                             // then quiet
 	for i, pps := range []float64{2000, 4000, 6000, 8000, 10000} {
 		b.learn(Rates{PPS: pps}, bc, 2000+int64(i), 5) // quiet, then a climb
 		if b.valid {
@@ -636,6 +638,24 @@ func TestBaselineGapRestartsWait(t *testing.T) {
 	b.learn(Rates{PPS: 10000}, bc, 2005, 5)
 	if !b.valid || b.pps != 10000 || b.firstSeen != 2000 {
 		t.Fatalf("after the gap's first full window: %+v, want pps 10000 from firstSeen 2000", b)
+	}
+}
+
+// TestBaselineSkippedTickKeepsWait: a second the evaluation ticker skipped
+// while traffic flowed on is not a pause — the wait keeps counting from the
+// first sample, or a busy or jittery engine would never learn a level.
+func TestBaselineSkippedTickKeepsWait(t *testing.T) {
+	bc := baselineSettings(3, 3600, 60, 100)
+	var b baselineState
+	for _, s := range []int64{1000, 1001, 1003, 1004} { // 1002 skipped
+		b.learn(Rates{PPS: 10000}, bc, s, 5)
+	}
+	if b.valid {
+		t.Fatalf("baseline valid at 1004, inside the first window: %+v", b)
+	}
+	b.learn(Rates{PPS: 10000}, bc, 1006, 5) // 1005 skipped as well
+	if !b.valid || b.firstSeen != 1000 {
+		t.Fatalf("after skipped ticks: %+v, want valid from firstSeen 1000", b)
 	}
 }
 

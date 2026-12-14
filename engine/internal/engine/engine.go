@@ -665,9 +665,13 @@ func (e *Engine) evalTick(now time.Time) {
 				// where st.inAttack is still true) and only from a real
 				// observation: a direction with no traffic this window must
 				// not train its baseline toward zero, and warm-up must not
-				// advance on empty seconds.
-				if g.Baseline != nil && !st.inAttack && rates[d].PPS > 0 {
-					hs.baselines[d].learn(rates[d], g.Baseline, nowSec, e.windowSec)
+				// advance on empty seconds. Such a second is a pause.
+				if g.Baseline != nil {
+					if !st.inAttack && rates[d].PPS > 0 {
+						hs.baselines[d].learn(rates[d], g.Baseline, nowSec, e.windowSec)
+					} else {
+						hs.baselines[d].pause()
+					}
 				}
 			}
 
@@ -841,9 +845,13 @@ func (e *Engine) evalGroups(cfg *config.Config, totals [][2]Rates, hysteresis ti
 			// carried traffic this tick: an empty (zero-member) total group
 			// must not warm up on empty seconds and pin its baseline at
 			// zero, which would floor-collapse its threshold and false-alert
-			// the first time members scale in.
-			if g.Baseline != nil && !st.inAttack && totals[gi][d].PPS > 0 {
-				gs.baselines[d].learn(totals[gi][d], g.Baseline, now.Unix(), e.windowSec)
+			// the first time members scale in. Such a tick is a pause.
+			if g.Baseline != nil {
+				if !st.inAttack && totals[gi][d].PPS > 0 {
+					gs.baselines[d].learn(totals[gi][d], g.Baseline, now.Unix(), e.windowSec)
+				} else {
+					gs.baselines[d].pause()
+				}
 			}
 		}
 	}
