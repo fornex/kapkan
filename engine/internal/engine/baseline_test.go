@@ -620,6 +620,49 @@ func TestSteadyHostNotFlaggedAfterWarmup(t *testing.T) {
 	}
 }
 
+// TestBaselineGapRestartsWait: until the level is learned, a sample after a
+// gap starts the full-window wait and warm-up again, so neither a climb after
+// the gap nor a warm-up counted from a long-gone sample can seed detection.
+func TestBaselineGapRestartsWait(t *testing.T) {
+	bc := baselineSettings(3, 3600, 60, 100)
+	var b baselineState
+	b.learn(Rates{PPS: 200}, bc, 1000, 5) // one blip
+	for i, pps := range []float64{2000, 4000, 6000, 8000, 10000} {
+		b.learn(Rates{PPS: pps}, bc, 2000+int64(i), 5) // quiet, then a climb
+		if b.valid {
+			t.Fatalf("baseline started from %v pps, inside the first window after a gap", pps)
+		}
+	}
+	b.learn(Rates{PPS: 10000}, bc, 2005, 5)
+	if !b.valid || b.pps != 10000 || b.firstSeen != 2000 {
+		t.Fatalf("after the gap's first full window: %+v, want pps 10000 from firstSeen 2000", b)
+	}
+}
+
+// TestLaterDirectionAfterBlipNotFlagged: a direction that carried a single
+// flow, went quiet for longer than warm-up and then turned steady learns the
+// steady level instead of the climb into it.
+func TestLaterDirectionAfterBlipNotFlagged(t *testing.T) {
+	clk := newMockClock()
+	e := New(groupsStore(t, directionsYAML+rampBaseline), WithClock(clk.Now), WithWindow(5))
+	events := drain(e)
+	src := netip.MustParseAddr("203.0.113.77")
+
+	for s := 0; s < 250; s++ {
+		floodAt(e, src.String(), 1, 500) // 500 pps in keeps the host tracked
+		if s == 10 {
+			e.Process(outboundFlow(src.String(), 1000)) // one outgoing blip
+		}
+		if s >= 100 { // quiet out for 90 s (> the 60 s warm-up), then 10000 pps
+			for i := 0; i < 10; i++ {
+				e.Process(outboundFlow(src.String(), 1000))
+			}
+		}
+		runTick(e, clk)
+	}
+	expectQuiet(t, events)
+}
+
 // TestSteadyTotalGroupNotFlaggedAfterWarmup: the same for a calculation:total
 // group, whose sums ramp up with its members' windows.
 func TestSteadyTotalGroupNotFlaggedAfterWarmup(t *testing.T) {

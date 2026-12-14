@@ -63,7 +63,11 @@ security-relevant.
   sums the same way, and so did a direction whose traffic began after the other direction's. A
   baseline now starts from the window after the one its first traffic arrived in, five seconds
   after it is first seen, and `/api/v1/hosts` shows none until then; warm-up still counts from
-  first sight. Baselines live only in memory, so the restart that installs the fix relearns them.
+  first sight. If the traffic pauses before that baseline is learned (a direction that carried a
+  single flow and went quiet, a host whose first seconds were an attack), both the wait and warm-up
+  start again when it resumes, so a stale first sighting cannot put a level learned from the climb
+  in force at once. Baselines live only in memory, so the restart that installs the fix relearns
+  them.
 
 ## [1.9.0] - 2026-11-12
 

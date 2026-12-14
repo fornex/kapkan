@@ -13,8 +13,13 @@ type baselineState struct {
 	pps, mbps, fps float64
 	// firstSeen is the Unix second of the first learning sample, set once
 	// seen is; baseline gating activates only warmup_seconds after it.
+	// Until valid, a gap between samples moves it to the sample after the
+	// gap (see learn).
 	firstSeen int64
 	seen      bool
+	// lastSample is the Unix second of the latest learning sample, kept
+	// only until valid to tell a gap from consecutive samples.
+	lastSample int64
 	// valid reports that pps/mbps/fps hold a learned level. It trails
 	// firstSeen by one window (see learn).
 	valid bool
@@ -37,11 +42,20 @@ type baselineState struct {
 // baseline — and a subject steady since it was first seen would cross
 // baseline*factor the moment warm-up ended: every steady host, after every
 // restart. Warm-up still counts from the first sample.
+//
+// Callers skip seconds without traffic and seconds under attack, so samples
+// arrive with gaps. A gap before the level is learned starts the wait, and
+// warm-up, again from the sample after it: that sample's window climbs into
+// the traffic just the same (a direction that carried one flow, went quiet
+// and then turned steady; a host whose first seconds were an attack), and a
+// warm-up counted from the first, long-gone sample would let a level learned
+// from it gate detection at once.
 func (b *baselineState) learn(r Rates, bc *config.BaselineSettings, nowSec, windowSec int64) {
 	if !b.valid {
-		if !b.seen {
+		if !b.seen || nowSec-b.lastSample > 1 {
 			b.firstSeen, b.seen = nowSec, true
 		}
+		b.lastSample = nowSec
 		if nowSec-b.firstSeen < windowSec {
 			return
 		}
