@@ -75,7 +75,7 @@ jobs:
       - name: govulncheck (release gate)
         working-directory: engine
         env:
-          ACCEPTED: "GO-2026-4736"
+          ACCEPTED: ""
         run: |
           set -euo pipefail
           go run golang.org/x/vuln/cmd/govulncheck@latest -format json ./... > govuln.json

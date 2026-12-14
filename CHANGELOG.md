@@ -19,6 +19,20 @@ security-relevant.
 
 ## [Unreleased]
 
+## [1.9.1] - 2026-12-14
+
+### Security
+
+- **Built with Go 1.26.12**, which fixes five reachable standard-library advisories (`net/http`
+  GO-2026-7051, -7049, -7037; `net/http/httputil` -7052; `mime/multipart` -7039) — and
+  `golang.org/x/net` 0.61.0 → 0.64.0 (an indirect dependency, through gobgp's gRPC server), which
+  carries the `x/net/http2` and IDNA side of two of them, with the `golang.org/x/crypto`, `sys` and
+  `text` releases it requires. No code change; the toolchain floor in `engine/go.mod` moves from
+  1.26.11 to 1.26.12. The govulncheck gate caught them on the first CI run after their
+  publication. With them fixed it reports no reachable advisory, and GO-2026-4736 (gobgp
+  NEXT_HOP), accepted in 1.9.0, leaves the gate's allowlist: the Go vulnerability database now
+  records gobgp v4.4.0 as its fix, and the engine builds against v4.10.0.
+
 ### Fixed
 
 - **edge:** if you run the withdraw loop the anycast guide carried in 1.8.0 and 1.9.0, replace it
@@ -38,6 +52,24 @@ security-relevant.
   could in 1.8.0 and 1.9.0 for up to `controller.report_interval_seconds` after a start. It reads
   `terminator.pid_file` once before the status listener starts and then every second on a tick of
   its own, so a self-report stuck on an unreachable brain no longer delays a dead nginx's `503`.
+- **detection:** a host with a learned baseline is no longer declared under attack the moment its
+  warm-up ends for traffic it has carried at the same rate all along. Its first measured rate
+  averaged the 5-second window that held its first traffic, the seconds before that traffic
+  counting as empty — a fifth of the real rate — and the baseline started there. With warm-up far
+  shorter than the half-life (600 s against 3600 s by default), the baseline was still about a
+  quarter of the real rate when warm-up ended, so the threshold, `factor` times it, sat below the
+  host's own traffic: about ten minutes after every restart, and after a host was first seen or
+  came back from going quiet, a host steady above the `floor` was flagged with
+  `reason.threshold_source: baseline`, and unless `dry_run` was on, the ban that followed put a
+  FlowSpec rule or a blackhole on legitimate traffic. `calculation: total` hostgroups learned their
+  sums the same way, and so did a direction whose traffic began after the other direction's. A
+  baseline now starts from the window after the one its first traffic arrived in, five seconds
+  after it is first seen, and `/api/v1/hosts` shows none until then; warm-up still counts from
+  first sight. If the traffic pauses before that baseline is learned (a direction that carried a
+  single flow and went quiet, a host whose first seconds were an attack), both the wait and warm-up
+  start again when it resumes, so a stale first sighting cannot put a level learned from the climb
+  in force at once. Baselines live only in memory, so the restart that installs the fix relearns
+  them.
 
 ## [1.9.0] - 2026-11-12
 
