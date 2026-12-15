@@ -19,6 +19,8 @@ security-relevant.
 
 ## [Unreleased]
 
+## [1.10.0] - 2026-12-15
+
 ### Added
 
 - **console:** the console is redesigned. A top bar of sections carries the duty light — calm,
