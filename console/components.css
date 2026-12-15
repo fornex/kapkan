@@ -71,14 +71,6 @@
 .hist-stat__lbl { font-size: var(--t-sm); color: var(--muted); }
 .hist-stat__val { font-size: var(--t-lg); font-weight: 500; color: var(--text-strong); font-variant-numeric: tabular-nums; margin-top: 2px; }
 
-/* Hosts: aggregate traffic summary above the top-talkers list */
-.host-agg { display: flex; align-items: center; gap: var(--s-5); }
-.host-agg__label { font-size: var(--t-sm); color: var(--muted); }
-.host-agg__val { font-size: var(--t-xl); font-weight: 500; color: var(--text-strong); font-variant-numeric: tabular-nums; margin-top: 2px; white-space: nowrap; }
-.host-agg__sub { color: var(--muted); font-weight: 400; font-size: var(--t-sm); }
-.host-agg__chart { flex: 1; height: 48px; min-width: 0; }
-.host-agg__chart svg { width: 100%; height: 100%; display: block; }
-
 /* ============================================================================
    Escalation ladder stepper
    ========================================================================== */
@@ -151,9 +143,7 @@
 .op-discard { color: var(--active); }
 .op-rate { color: var(--elev); }
 
-/* measured in-kernel drops — the bans table cell */
-.drop { display: inline-flex; align-items: baseline; gap: 8px; justify-content: flex-end; flex-wrap: wrap; }
-.drop__b { font-size: var(--t-xs); font-variant-numeric: tabular-nums; }
+/* the stale-counters badge beside a measured drop */
 .drop__stale { text-transform: none; letter-spacing: 0; }
 
 /* "installed in kernel" — each announced rule beside what it caught. Two
@@ -178,13 +168,6 @@
 .kr__total { font-variant-numeric: tabular-nums; }
 .kr__when { font-size: var(--t-xs); }
 
-/* a share with its bar: the packet filters' load cell */
-.share { display: grid; grid-template-columns: 1fr auto; gap: 4px 10px; align-items: center; padding: 4px 0; }
-.share__pct { font-size: var(--t-xs); color: var(--muted); font-variant-numeric: tabular-nums; }
-.share__bar { grid-column: 1 / -1; height: 5px; border-radius: 3px; background: var(--border-soft); overflow: hidden; }
-.share__bar > i { display: block; height: 100%; background: var(--accent); border-radius: 3px; transition: width var(--dur) var(--ease); }
-.share__bar.is-dom > i { background: var(--active); }
-
 /* ============================================================================
    Tables
    ========================================================================== */
@@ -206,6 +189,13 @@ table.tbl { width: 100%; border-collapse: collapse; font-size: var(--t-sm); }
 .tbl tbody tr { transition: background var(--dur-fast); }
 .tbl tbody tr.is-clickable { cursor: pointer; }
 .tbl tbody tr.is-clickable:hover { background: var(--hover); }
+/* Hostgroups: a row opens the group's settings in a row below it, which
+   owns its padding (the selectors outrank the .tbl first/last-cell ones) */
+.hg-tbl .target-cell { line-height: 1.35; }
+.hg-tbl .target-cell .ico { width: 14px; height: 14px; color: var(--muted); }
+.tbl.hg-tbl tbody tr.is-open { background: var(--surface-2); }
+.tbl.hg-tbl tbody tr.hg-detail td { padding: 0; background: var(--inset); border-bottom: 1px solid var(--border); }
+.hg-detail__body { padding: var(--s-5) var(--s-6); display: grid; gap: var(--s-5); }
 .tbl tbody tr.is-attack { background: var(--active-soft); }
 .tbl tbody tr.is-attack:hover { background: color-mix(in srgb, var(--active) 15%, transparent); }
 .tbl tbody tr:focus-visible { outline-offset: -2px; }
@@ -249,35 +239,6 @@ textarea.input { height: auto; padding: 8px 12px; }
    scrolls it, and a squeezed column must not break a node's NAME across two
    lines — the name is its identity, and "edge-\n1" reads as a different box. */
 .fleet-tbl .target-cell { white-space: nowrap; }
-
-/* ============================================================================
-   Rate-vs-baseline bar (Hosts)
-   ========================================================================== */
-.host-row { display: grid; grid-template-columns: 1.6fr 90px 1.4fr auto; gap: var(--s-4); align-items: center; padding: var(--s-3) var(--s-6); border-bottom: 1px solid var(--border-soft); cursor: pointer; transition: background var(--dur-fast); }
-.host-row:hover { background: var(--hover); }
-.host-row:focus-visible { outline-offset: -2px; }
-.host-row.is-attack { background: var(--active-soft); box-shadow: inset 3px 0 0 var(--active); }
-.host-row.is-outgoing.is-attack { box-shadow: inset 3px 0 0 var(--rung-3); }
-.host-id { min-width: 0; }
-.host-id__ip { font-family: var(--mono); font-weight: 500; color: var(--text-strong); display: flex; align-items: center; gap: 8px; }
-.host-id__grp { font-size: var(--t-xs); color: var(--muted); margin-top: 2px; }
-.host-mult { text-align: right; }
-.host-mult__x { font-size: var(--t-lg); font-weight: 600; font-variant-numeric: tabular-nums; }
-.host-mult__lbl { font-size: 11px; color: var(--muted); }
-.bl-bar { height: 22px; border-radius: var(--r-sm); background: var(--inset); position: relative; overflow: hidden; border: 1px solid var(--border); }
-.bl-bar__fill { position: absolute; inset: 0 auto 0 0; border-radius: var(--r-sm) 0 0 var(--r-sm); background: var(--calm); opacity: .7; transition: width var(--dur) var(--ease); }
-.bl-bar__fill.sev-active { background: var(--active); }
-.bl-bar__base { position: absolute; top: 0; bottom: 0; width: 2px; background: var(--text-strong); opacity: .65; }
-.bl-bar__base::after { content: "1×"; position: absolute; top: -15px; left: 50%; transform: translateX(-50%); font-size: 9px; color: var(--muted); font-family: var(--mono); }
-.host-rates { font-size: var(--t-sm); color: var(--muted); text-align: right; font-variant-numeric: tabular-nums; }
-.host-rates b { color: var(--text); font-weight: 500; }
-
-.host-detail { grid-column: 1 / -1; padding: var(--s-4) var(--s-6) var(--s-2); display: none; }
-.host-row.is-open + .host-detail { display: block; }
-.proto-grid { display: grid; grid-template-columns: repeat(auto-fill, minmax(150px,1fr)); gap: var(--s-3); }
-.proto-cell { background: var(--inset); border: 1px solid var(--border); border-radius: var(--r-md); padding: var(--s-3); }
-.proto-cell__name { font-family: var(--mono); font-size: var(--t-xs); color: var(--muted); }
-.proto-cell__val { font-size: var(--t-md); font-weight: 500; color: var(--text); font-variant-numeric: tabular-nums; margin-top: 2px; }
 
 /* ============================================================================
    States: loading skeleton, empty, error
@@ -336,7 +297,7 @@ textarea.input { height: auto; padding: 8px 12px; }
 @keyframes toast-in { from { opacity: 0; transform: translateY(8px); } }
 
 /* confirm popover */
-.confirm { position: fixed; z-index: 150; background: var(--elevated); border: 1px solid var(--border-strong); border-radius: var(--r-lg); box-shadow: var(--shadow-2); padding: var(--s-4) var(--s-5); width: 300px; }
+.confirm { position: fixed; z-index: 150; background: var(--elevated); border: 1px solid var(--border-strong); border-radius: var(--r-lg); box-shadow: var(--shadow-2); padding: var(--s-4) var(--s-5); width: 300px; max-width: calc(100vw - 24px); }
 .confirm__title { font-weight: 500; color: var(--text-strong); margin-bottom: 6px; }
 .confirm__txt { font-size: var(--t-sm); color: var(--muted); margin-bottom: var(--s-3); text-wrap: pretty; }
 .confirm__actions { display: flex; gap: var(--s-2); justify-content: flex-end; }
@@ -348,6 +309,7 @@ textarea.input { height: auto; padding: 8px 12px; }
 .kv dt { color: var(--muted); }
 .kv dd { margin: 0; color: var(--text); font-variant-numeric: tabular-nums; }
 .kv dd.mono { font-family: var(--mono); font-size: var(--t-sm); }
+.kv__note { margin: 6px 0 0; max-width: 60ch; color: var(--muted); font-size: var(--t-sm); }
 
 .group-card { display: grid; gap: var(--s-4); }
 .group-card__head { display: flex; align-items: center; justify-content: space-between; gap: var(--s-3); flex-wrap: wrap; }
@@ -898,6 +860,172 @@ textarea.input { height: auto; padding: 8px 12px; }
 }
 
 /* ============================================================================
+   Mitigation (mitigation.js): in effect now, manual, packet filters, history
+   ========================================================================== */
+.mi-active, .mi-hist-card { flex: 2 1 640px; }
+.mi-man, .mi-nodes-card { flex: 1 1 360px; }
+/* a status dot beside its words, nudged to the x-height of lowercase text */
+.mi-dot { flex: none; width: 8px; height: 8px; border-radius: 50%; background: var(--tone); position: relative; top: 1px; }
+.confirm--wide { width: 360px; }
+
+.mi-list { display: flex; flex-direction: column; }
+.mi-row { display: flex; flex-wrap: wrap; align-items: center; gap: 16px 24px; padding: 18px 0; border-top: 1px solid var(--border); }
+/* the four parts share one line from about 880px of card; narrower, the
+   buttons take a line of their own */
+.mi-row__id { flex: 1 1 170px; min-width: 0; }
+.mi-row__ip { font-size: 16px; line-height: 24px; font-weight: 500; overflow-wrap: anywhere; }
+.mi-row__sub { font-size: var(--t-sm); line-height: 20px; color: var(--muted); }
+.mi-row__how { flex: 1 1 220px; min-width: 0; display: flex; flex-direction: column; align-items: flex-start; gap: 6px; }
+.mi-row__rule { font-size: var(--t-xs); line-height: 18px; color: var(--muted); overflow-wrap: anywhere; }
+.mi-row__state { flex: 1 1 170px; min-width: 0; display: flex; flex-direction: column; gap: 4px; font-size: var(--t-sm); line-height: 20px; }
+.mi-row__sent { display: flex; align-items: center; gap: 8px; }
+.mi-row__term { color: var(--muted); }
+.mi-row__term .mono { color: var(--text); }
+.mi-row__acts { flex: 0 0 auto; display: flex; flex-wrap: wrap; gap: 8px; }
+.mi-btn { height: 40px; padding: 0 16px; font-size: var(--t-sm); }
+.mi-empty { display: flex; flex-direction: column; gap: 4px; padding: var(--s-4) 0 var(--s-2); border-top: 1px solid var(--border); }
+.mi-empty__title { font-size: var(--t-lg); line-height: 24px; font-weight: 500; }
+.mi-unprot {
+  display: flex; flex-wrap: wrap; align-items: center; justify-content: space-between; gap: 8px 16px;
+  padding-top: var(--s-4); border-top: 1px solid var(--border); font-size: var(--t-sm); line-height: 20px; color: var(--muted);
+}
+
+.mi-field { display: flex; flex-direction: column; gap: 6px; }
+.mi-field__lbl { font-size: var(--t-sm); line-height: 20px; color: var(--muted); }
+.mi-field__in {
+  height: 44px; padding: 0 16px; border-radius: var(--r-md); border: 1px solid var(--border-strong);
+  background: var(--inset); color: var(--text); font-size: var(--t-base);
+}
+.mi-field__in:focus-visible { outline: 2px solid var(--accent); outline-offset: 2px; }
+.mi-field__in::placeholder { color: var(--faint); }
+.mi-man__acts { display: flex; flex-wrap: wrap; gap: 10px; margin-top: 4px; }
+.mi-man__btn { height: 44px; padding: 0 20px; }
+.mi-man__note { font-size: var(--t-sm); line-height: 20px; color: var(--muted); }
+
+.mi-nodes { list-style: none; margin: 0; padding: 0; }
+.mi-node { display: flex; flex-direction: column; gap: 4px; padding: 12px 0; border-top: 1px solid var(--border); }
+.mi-node__head { display: flex; flex-wrap: wrap; align-items: center; justify-content: space-between; gap: 4px 12px; }
+.mi-node__name { display: inline-flex; align-items: center; gap: 8px; font-weight: 500; min-width: 0; }
+.mi-node__state { font-size: var(--t-sm); font-weight: 400; color: var(--muted); }
+.mi-node__state.is-attack { color: var(--active); font-weight: 500; }
+.mi-node__poll { font-family: var(--mono); font-size: var(--t-xs); color: var(--muted); }
+.mi-node__facts { display: flex; flex-wrap: wrap; gap: 4px 16px; font-size: var(--t-sm); line-height: 20px; color: var(--muted); }
+.mi-node__v { color: var(--text); }
+.mi-node__agent { font-size: var(--t-xs); line-height: 18px; color: var(--muted); overflow-wrap: anywhere; }
+.mi-foot { padding-top: var(--s-3); border-top: 1px solid var(--border); font-size: var(--t-xs); line-height: 18px; color: var(--muted); }
+.mi-alert { padding: 12px 16px; border-radius: var(--r-md); background: var(--active-soft); color: var(--err-text); font-size: var(--t-sm); line-height: 20px; }
+
+.at-tbl.mi-hist { min-width: 640px; }
+.mi-hist__target .mono { font-size: var(--t-sm); font-weight: 500; }
+.mi-hist__method { white-space: nowrap; }
+.mi-end { display: inline-flex; align-items: center; gap: 8px; }
+/* a phone: each ban a block — the address and the time, the method, then
+   how it ended — rather than a table scrolled sideways */
+@media (max-width: 560px) {
+  .at-tbl.mi-hist { min-width: 0; }
+  .mi-hist thead { display: none; }
+  .mi-hist tr {
+    display: grid; grid-template-columns: minmax(0, 1fr) auto; gap: 4px 12px;
+    grid-template-areas: "target when" "method method" "end end";
+    padding: 12px 0; border-top: 1px solid var(--border);
+  }
+  .mi-hist td { padding: 0; border: 0; }
+  .mi-hist td:nth-child(1) { grid-area: when; }
+  .mi-hist td:nth-child(2) { grid-area: target; }
+  .mi-hist td:nth-child(3) { grid-area: method; font-size: var(--t-sm); color: var(--muted); }
+  .mi-hist td:nth-child(4) { grid-area: end; font-size: var(--t-sm); }
+}
+
+/* ============================================================================
+   Hosts (hosts.js): a row per host, its chart, its normal, its state
+   ========================================================================== */
+.hs-card { gap: var(--s-2); }
+.hs-legend { justify-content: flex-end; }
+.hs-scroll { overflow-x: auto; }
+.hs-table { min-width: 1000px; }
+.hs-list { list-style: none; margin: 0; padding: 0; }
+.hs-row { border-top: 1px solid var(--border); }
+.hs-row__main {
+  display: grid; align-items: center; gap: 20px; padding: 14px 0;
+  grid-template-columns: 28px minmax(160px, 1.1fr) minmax(190px, 1.4fr) minmax(130px, .9fr) minmax(150px, 1fr) minmax(150px, auto) 40px;
+}
+.hs-row__main > * { min-width: 0; }
+.hs-head {
+  padding: 10px 0; font-family: var(--mono); font-size: 11px; line-height: 16px; font-weight: 500;
+  letter-spacing: .08em; text-transform: uppercase; color: var(--muted);
+}
+.hs-head .num { text-align: right; }
+.hs-rank { font-size: var(--t-xs); color: var(--muted); }
+.hs-ip { font-size: 15px; line-height: 22px; font-weight: 500; overflow-wrap: anywhere; }
+.hs-grp { font-size: var(--t-sm); line-height: 18px; color: var(--muted); }
+.hs-spark { position: relative; height: 36px; }
+.hs-spark__bars { position: absolute; inset: 0; display: flex; align-items: flex-end; gap: 2px; }
+.hs-spark__bar { flex: 1 1 0; min-width: 2px; border-radius: 1px; background: var(--border-strong); }
+.hs-spark__bar.is-attack { background: var(--active); }
+/* a slot no poll fell in holds its place in time and draws nothing: a row
+   of stubs there would read as the dashed normal */
+.hs-spark__bar.is-gap { visibility: hidden; }
+.hs-spark__norm { position: absolute; left: 0; right: 0; border-top: 1px dashed var(--text); opacity: .7; pointer-events: none; }
+.hs-norm__x { font-size: 15px; line-height: 22px; font-weight: 500; }
+.hs-norm__x.is-attack { color: var(--active); }
+.hs-norm__x.is-none { color: var(--muted); }
+.hs-norm__sub { font-size: var(--t-sm); line-height: 18px; color: var(--muted); }
+.hs-tr { text-align: right; }
+.hs-tr__now { font-size: 15px; line-height: 22px; font-weight: 500; }
+.hs-tr__rest { font-size: var(--t-xs); line-height: 18px; color: var(--muted); }
+.hs-atk {
+  display: inline-flex; align-items: center; gap: 6px; height: 28px; padding: 0 12px; border: 0; border-radius: var(--r-pill);
+  background: var(--active-soft); color: var(--active); font: inherit; font-size: var(--t-sm); font-weight: 500; white-space: nowrap; cursor: pointer;
+}
+.hs-atk:hover { background: color-mix(in srgb, var(--active) 22%, transparent); }
+.hs-atk.is-other { background: transparent; box-shadow: inset 0 0 0 1px var(--active-line); }
+.hs-calm { display: inline-flex; align-items: center; gap: 8px; font-size: var(--t-sm); color: var(--muted); }
+.hs-exp { width: 40px; height: 40px; background: var(--base); }
+.hs-exp .ico { transition: transform var(--dur) var(--ease); }
+.hs-row.is-open .hs-exp .ico { transform: rotate(180deg); }
+.hs-detail {
+  margin: 0 0 16px 48px; padding: 16px; border-radius: var(--r-lg); background: var(--inset); border: 1px solid var(--border);
+  display: flex; flex-direction: column; gap: 12px;
+}
+.hs-detail__title { font-size: var(--t-sm); line-height: 20px; color: var(--muted); }
+.hs-protos { display: grid; grid-template-columns: repeat(auto-fill, minmax(170px, 1fr)); gap: 12px; }
+.hs-proto { display: flex; flex-direction: column; gap: 6px; padding: 12px; border-radius: var(--r-md); background: var(--surface); border: 1px solid var(--border); }
+.hs-proto__head { display: flex; justify-content: space-between; gap: 8px; font-size: var(--t-sm); }
+.hs-proto__x { color: var(--muted); }
+.hs-proto__x.is-attack { color: var(--active); }
+.hs-proto__v { font-size: 16px; line-height: 22px; font-weight: 500; }
+.hs-proto__bar { display: block; height: 4px; border-radius: var(--r-pill); background: var(--inset); overflow: hidden; }
+.hs-proto__fill { display: block; height: 4px; border-radius: var(--r-pill); background: var(--border-strong); }
+.hs-proto__fill.is-attack { background: var(--active); }
+.hs-proto__lim { font-size: var(--t-xs); color: var(--muted); }
+.hs-foot {
+  display: flex; flex-wrap: wrap; align-items: center; justify-content: space-between; gap: 12px;
+  padding-top: var(--s-4); border-top: 1px solid var(--border); font-size: var(--t-sm); color: var(--muted);
+}
+
+/* narrow: a host is a card — address and the button on top, its chart,
+   its normal beside its traffic, then its state — not a table scrolled
+   sideways */
+@media (max-width: 700px) {
+  .hs-table { min-width: 0; }
+  .hs-head, .hs-rank { display: none; }
+  .hs-row__main {
+    grid-template-columns: minmax(0, 1fr) auto;
+    grid-template-areas: "id exp" "spark spark" "norm tr" "state state";
+    gap: 10px 12px; padding: 16px 0;
+  }
+  .hs-id { grid-area: id; }
+  .hs-spark { grid-area: spark; }
+  .hs-norm { grid-area: norm; }
+  .hs-tr { grid-area: tr; justify-self: end; }
+  .hs-state { grid-area: state; }
+  /* its column is as wide as the traffic under it */
+  .hs-exp { grid-area: exp; justify-self: end; }
+  .hs-detail { margin-left: 0; }
+  .hs-legend { justify-content: flex-start; }
+}
+
+/* ============================================================================
    Responsive (views; the shell's own breakpoints are in style.css)
    ========================================================================== */
 @media (max-width: 1180px) {
@@ -906,8 +1034,6 @@ textarea.input { height: auto; padding: 8px 12px; }
 }
 
 @media (max-width: 899px) {
-  .host-row { grid-template-columns: 1.4fr 64px 1.2fr; padding-left: var(--s-4); padding-right: var(--s-4); }
-  .host-rates { display: none; }
   .tbl thead th:first-child, .tbl tbody td:first-child { padding-left: var(--s-4); }
   .tbl thead th:last-child, .tbl tbody td:last-child { padding-right: var(--s-4); }
   .card__head { padding: var(--s-3) var(--s-4); }
@@ -918,7 +1044,4 @@ textarea.input { height: auto; padding: 8px 12px; }
 
 @media (max-width: 560px) {
   .cols-3 { grid-template-columns: 1fr; }
-  /* stack the baseline bar full-width under the IP + multiplier */
-  .host-row { grid-template-columns: 1fr auto; gap: var(--s-2) var(--s-3); }
-  .host-row .bl-bar { grid-column: 1 / -1; }
 }

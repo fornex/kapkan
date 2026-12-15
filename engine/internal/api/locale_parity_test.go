@@ -254,6 +254,29 @@ func TestLocaleParityRegistered(t *testing.T) {
 // where the attack comes from, the sampled flows and the copied summary) and
 // four plurals: the attacks going on, those ended in the last day, the ended
 // count and the sampled flow records (579 − 62 + 155 = 672; 24 − 1 + 4 = 27).
+//
+// The Mitigation page (mitigation.js, one page in place of the bans and
+// packet-filter tabs) and the Hosts page (hosts.js) retired 52 strings: the
+// old bans tables, manual form and their tab, the old host rows, the packet
+// filters' table, and three hosts strings nothing read any more. They added
+// 105: a refusal for another tenant's address, what is in effect now and how
+// it is announced, the manual mitigation and the plan it confirms, the packet
+// filters as a card, the withdrawn and refused bans (mi.*), and the hosts
+// table with its chart, its normal, its state and the per-protocol breakdown
+// (hs.*) — and four plurals: the further rules of a ban, the attacked
+// addresses nothing protects yet, the addresses diverted to a packet filter
+// and the hosts watched (672 − 52 + 105 = 725; 27 + 4 = 31).
+//
+// The review of the redesign added 12 more: the connection coming back (said
+// to a screen reader), how to leave watch-only (Settings), a manual
+// mitigation that only extends one in effect, why a host has no normal (its
+// group keeps one in total; outgoing not watched), two ways an attack's ban
+// ended (whitelisted, every packet filter lost), a protection that exists
+// only on paper, XDP that only watches, the outgoing attacks on the diagram,
+// and two reasons for a fallback (725 + 12 = 737). Its control round added
+// four: a live attack whose ban was lifted, which Kapkan does not mitigate
+// again while it lasts, and how XDP rules read while the kernel only
+// watches — the note, a rule's count and the total (737 + 4 = 741).
 func TestLocaleParityParserSelfCheck(t *testing.T) {
 	en := loadCatalogs(t)[baseLocale]
 	for _, tc := range []struct {
@@ -262,9 +285,9 @@ func TestLocaleParityParserSelfCheck(t *testing.T) {
 		want   int
 	}{
 		{"units", 0, 4},
-		{"plurals", 1, 27},
-		{"plurals", 0, 54},  // 27 keys × {one, other}: recentAttacks + edgeNodesUp, edgeWatchOnlyNodes, edgeReportingNodes, edgeActiveOnNodes, edgeBitingNodes + edgeH3ReadyNodes, edgeH3StillServing (E5.5) + edgeUnboundTokens (E6.7) + fourteen ov* (the Overview and its diagram) + four at* (the Attacks screens)
-		{"strings", 0, 672}, // +23: nav.nodes, col.node, nd.*; +32: nav.edge, ed.* (E4.5); +12: ed.h3* (E5.5); +34: ed.tenant/placement + nav.edgenodes + en.* (E6.7 fleet); +36: ed.hist/srcs/ev/state (E6.7 history); +34: ed.lever.* (E6.8); +4: duty.* (the duty light); −13 +18: the redesigned top bar, tabs and theme; −14 +111 +33: the redesigned Overview and its diagram; −62 +155: the Attacks screens and an attack's page
+		{"plurals", 1, 31},
+		{"plurals", 0, 62},  // 31 keys × {one, other}: recentAttacks + edgeNodesUp, edgeWatchOnlyNodes, edgeReportingNodes, edgeActiveOnNodes, edgeBitingNodes + edgeH3ReadyNodes, edgeH3StillServing (E5.5) + edgeUnboundTokens (E6.7) + fourteen ov* (the Overview and its diagram) + four at* (the Attacks screens) + three mi* and hsWatched (Mitigation and Hosts)
+		{"strings", 0, 741}, // +23: nav.nodes, col.node, nd.*; +32: nav.edge, ed.* (E4.5); +12: ed.h3* (E5.5); +34: ed.tenant/placement + nav.edgenodes + en.* (E6.7 fleet); +36: ed.hist/srcs/ev/state (E6.7 history); +34: ed.lever.* (E6.8); +4: duty.* (the duty light); −13 +18: the redesigned top bar, tabs and theme; −14 +111 +33: the redesigned Overview and its diagram; −62 +155: the Attacks screens and an attack's page; −52 +105: the Mitigation and Hosts pages; +12 +4: the redesign's review
 		{"enums", 1, 9},
 		{"enums", 0, 59}, // +16: edgeEventKind (E6.7)
 		{"enumsShort", 1, 1},

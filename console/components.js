@@ -301,27 +301,7 @@
     return h("div", { class: "ladder" + (compact ? " ladder--compact" : "") + (config ? " ladder--config" : "") }, rungs);
   }
 
-  /* ---------- rate vs baseline bar (hosts) ---------- */
-  function baselineBar(rate, baseline) {
-    var wrap = h("div", { class: "bl-bar" });
-    if (baseline == null || baseline <= 0) {
-      var f0 = h("div", { class: "bl-bar__fill" }); f0.style.width = "8%"; wrap.appendChild(f0);
-      return { bar: wrap, mult: null };
-    }
-    var mult = rate / baseline;
-    var fillW = Math.min(100, Math.sqrt(mult / 16) * 100);
-    var fill = h("div", { class: "bl-bar__fill" + (mult >= 3 ? " sev-active" : "") }); fill.style.width = fillW + "%";
-    var base = h("div", { class: "bl-bar__base" }); base.style.left = "25%";
-    wrap.appendChild(fill); wrap.appendChild(base);
-    return { bar: wrap, mult: mult };
-  }
-
-  /* ---------- measured in-kernel drops ----------
-     `dp` is the ban/attack's `dataplane` object, or null when the mitigation
-     has no rules in this box's XDP maps (every blackhole, flowspec, divert,
-     alert-only and dry-run ban). Null renders as an em dash, NOT as "0": a ban
-     with no rules dropped nothing here, and a "0" in a Dropped column reads as
-     "the rules are installed and catching nothing", which is a bug report. */
+  /* ---------- measured in-kernel drops ---------- */
   /* Binary byte sizes. Separate from I.abbr (which is decimal k/M/G for packet
      and flow counts) because these are memory and traffic volumes, where 1 MiB
      is 1048576 and rendering it as "1.0M B" reads as a typo. Unit symbols are
@@ -331,16 +311,6 @@
     var units = ["B", "KiB", "MiB", "GiB", "TiB"], i = 0;
     while (n >= 1024 && i < units.length - 1) { n /= 1024; i++; }
     return (i === 0 ? I.num(n) : I._nf1.format(n)) + " " + units[i];
-  }
-
-  function dropCell(dp) {
-    if (!dp) return h("span", { class: "td-muted", text: "—" });
-    var kids = [
-      h("span", { class: "mono", text: I.abbr(dp.packets || 0) }),
-      h("span", { class: "td-muted drop__b", text: bytesFmt(dp.bytes) })
-    ];
-    if (dp.stale) kids.push(staleTag(dp));
-    return h("span", { class: "drop" }, kids);
   }
 
   /* The staleness marker. It exists because the alternative — showing zeros
@@ -361,7 +331,8 @@
      counters carry no match of their own. The counter array may be SHORTER than
      the rule list (an entry already reaped), so a missing tail renders as
      "not measured" rather than as zero. */
-  function kernelRules(obj) {
+  /* `watch`: the kernel only watches, so what the rules matched got through */
+  function kernelRules(obj, watch) {
     var dp = obj.dataplane, rules = obj.flowspec || [];
     var counters = (dp && dp.rules) || [];
     var rows = rules.map(function (r, i) {
@@ -379,7 +350,7 @@
     var foot = [];
     if (dp) {
       foot.push(h("span", { class: "kr__total" }, [
-        h("span", { class: "td-muted", text: I.t("dp.total") + " " }),
+        h("span", { class: "td-muted", text: I.t(watch ? "dp.total.watch" : "dp.total") + " " }),
         h("span", { class: "mono", text: I.num(dp.packets || 0) + " · " + bytesFmt(dp.bytes) })
       ]));
       foot.push(dp.stale
@@ -417,8 +388,15 @@
   };
   function actName(act) { return ACT[act] ? I.t(ACT[act].name) : I.label("action", act); }
   function actTone(act) { return ACT[act] ? ACT[act].tone : 0; }
+  /* the colour class of an action; the alert rung is grey, never green */
+  function actToneClass(act) { return !act || act === "none" ? "alert" : actTone(act); }
+  /* a method as a chip, in its ladder colour */
+  function methodChip(act) {
+    return h("span", { class: "at-chip tone-" + actToneClass(act) }, [h("span", { class: "at-chip__dot", attrs: { "aria-hidden": "true" } }), actName(act || "none")]);
+  }
   /* the attack's target as the operator knows it */
-  function targetOf(a) { return a.scope === "group" ? a.group : a.target; }
+  /* what an attack is on: a group's name, a carpet attack's prefix, an address */
+  function targetOf(a) { return a.scope === "group" ? a.group : a.scope === "prefix" && a.prefix ? a.prefix : a.target; }
   function attackMult(a) { return a.threshold ? a.rate / a.threshold : null; }
   function multText(m) { return m >= 10 ? I.num(Math.round(m)) : I._nf1.format(m); }
   function startedMs(a) { return new Date(a.started_at).getTime(); }
@@ -433,6 +411,10 @@
     }
     return "none";
   }
+  /* Whether an operator can withdraw the protection an attack has: a group
+     attack has none of its own, and a carpet ban is lifted only with its
+     attack or its term (/unban takes one host's ban, never a prefix's). */
+  function withdrawable(a, ctx) { return a.scope !== "group" && a.scope !== "prefix" && protOf(a, ctx) !== "none"; }
   /* The bans that mitigate. On a ladder's alert rung the engine already holds
      a ban for the target, with no method: it reports, it drops nothing, so it
      is counted as unprotected, never as mitigation. */
@@ -443,12 +425,16 @@
   function nextRung(a) {
     var esc = a.escalation || [], step = a.escalation_step || 0;
     if (!a.active || step + 1 >= esc.length) return null;
-    return { action: esc[step + 1].action, atMs: startedMs(a) + esc[step + 1].after_seconds * 1000 };
+    return { action: esc[step + 1].action, atMs: ladderFrom(a) + esc[step + 1].after_seconds * 1000 };
   }
+  /* when an attack's ladder started: the engine climbs from its ban's start
+     (api.js passes it on), which can be earlier than the attack */
+  function ladderFrom(a) { return a.escalation_from ? new Date(a.escalation_from).getTime() : startedMs(a); }
   /* A stable name for one attack across polls: an active attack keeps it when
      it ends and moves to the recent list, so a page open on it stays open.
-     The direction is part of it: a host can be attacked and attacking at once. */
-  function attackKey(a) { return (a.scope || "host") + ":" + targetOf(a) + "|" + a.direction + "@" + a.started_at; }
+     The direction is part of it: a host can be attacked and attacking at once.
+     Not targetOf: a carpet attack's CIDR comes and goes with its ban. */
+  function attackKey(a) { return (a.scope || "host") + ":" + (a.scope === "group" ? a.group : a.target) + "|" + a.direction + "@" + a.started_at; }
 
   /* a live countdown: app.js's 1s tick rewrites every [data-cd-target] */
   function countdown(atMs) {
@@ -463,9 +449,69 @@
     var i = s.lastIndexOf(" ");
     return i < 0 ? [s, ""] : [s.slice(0, i), s.slice(i + 1)];
   }
-  /* the round "go there" button a card carries into its section or page */
-  function arrowBtn(label, onclick) {
-    return h("button", { class: "icon-btn icon-btn--sm ov-go", attrs: { type: "button", "aria-label": label, title: label }, onclick: onclick }, w.icon("arrow-ne"));
+  /* the round "go there" button a card carries into its section or page;
+     `act` names it for keepFocus */
+  function arrowBtn(label, onclick, act) {
+    return h("button", { class: "icon-btn icon-btn--sm ov-go", attrs: { type: "button", "aria-label": label, title: label, "data-act": act || null }, onclick: onclick }, w.icon("arrow-ne"));
+  }
+
+  /* Re-render a list that is re-sorted by a live value and keep keyboard
+     focus on the same item. reconcile() reuses nodes by position, so after a
+     re-sort the focused button would quietly become another row's — Enter
+     would then act on the wrong address. Items carry data-akey, their
+     controls data-act. */
+  function keepFocus(root, render) {
+    var fo = document.activeElement;
+    var row = fo && fo !== document.body && root.contains(fo) && fo.closest ? fo.closest("[data-akey]") : null;
+    var key = row ? row.getAttribute("data-akey") : null, act = row ? fo.getAttribute("data-act") : null;
+    render();
+    if (key == null) return;
+    var rows = root.querySelectorAll("[data-akey]"), t = null;
+    for (var i = 0; i < rows.length; i++) {
+      if (rows[i].getAttribute("data-akey") !== key) continue;
+      t = act ? rows[i].querySelector('[data-act="' + act + '"]') : null;
+      break;
+    }
+    if (t && t !== document.activeElement) t.focus({ preventScroll: true });
+    else if (!t) {
+      /* the item or its control is gone: focus must not stay on a stranger's
+         control, nor drop to the page's start — it goes to the view's heading */
+      var cur = document.activeElement, own = cur && cur.closest ? cur.closest("[data-akey]") : null;
+      if (cur === fo && own && own.getAttribute("data-akey") !== key || !fo.isConnected) {
+        var hd = root.querySelector("h1");
+        if (hd) hd.focus({ preventScroll: true }); else if (fo.isConnected) fo.blur();
+      }
+    }
+  }
+
+  /* An address the way the engine prints it (Go's netip): IPv6 in lowercase,
+     leading zeros dropped, the longest run of two or more zero groups as "::".
+     Typed addresses are compared with the engine's in this form. Anything that
+     is not a plain IPv6 address is returned trimmed, for the engine to judge. */
+  function canonIP(s) {
+    s = String(s == null ? "" : s).trim();
+    if (s.indexOf(":") < 0 || s.indexOf(".") >= 0 || s.indexOf("%") >= 0) return s;
+    var lo = s.toLowerCase(), halves = lo.split("::");
+    if (halves.length > 2) return s;
+    var head = halves[0] ? halves[0].split(":") : [], tail = halves.length === 2 && halves[1] ? halves[1].split(":") : [];
+    var fill = halves.length === 2 ? 8 - head.length - tail.length : 0;
+    if (fill < 0 || (halves.length === 2 && fill < 1)) return s;
+    var g = head.slice(), i;
+    for (i = 0; i < fill; i++) g.push("0");
+    g = g.concat(tail);
+    if (g.length !== 8) return s;
+    for (i = 0; i < 8; i++) {
+      if (!/^[0-9a-f]{1,4}$/.test(g[i])) return s;
+      g[i] = g[i].replace(/^0+(?=.)/, "");
+    }
+    var best = -1, bestLen = 1, run = -1, len = 0;
+    for (i = 0; i <= 8; i++) {
+      if (i < 8 && g[i] === "0") { if (run < 0) run = i; len++; continue; }
+      if (len > bestLen) { best = run; bestLen = len; }
+      run = -1; len = 0;
+    }
+    if (best < 0) return g.join(":");
+    return g.slice(0, best).join(":") + "::" + g.slice(best + bestLen).join(":");
   }
 
   /* ---------- toast ---------- */
@@ -526,7 +572,7 @@
         h("button", { class: "btn " + (opts.danger ? "btn--danger" : "btn--primary") + " btn--sm", text: opts.confirmLabel || I.t("confirm.confirm"),
           onclick: function () { closeConfirm(); opts.onConfirm && opts.onConfirm(); } })
       ])
-    ], { label: opts.title });
+    ], { label: opts.title, cls: opts.wide ? "confirm--wide" : null });
   }
 
   /* ---------- empty / loading / error blocks ---------- */
@@ -543,16 +589,16 @@
     h: h, svg: svg, clear: clear, mount: mount, append: append,
     badge: badge, modeBadge: modeBadge, postureChip: postureChip, watchChip: watchChip, offlineChip: offlineChip,
     sparkline: sparkline, areaChart: areaChart,
-    ladder: ladder, baselineBar: baselineBar,
-    dropCell: dropCell, kernelRules: kernelRules, bytesFmt: bytesFmt,
+    ladder: ladder,
+    kernelRules: kernelRules, bytesFmt: bytesFmt, staleTag: staleTag, keepFocus: keepFocus, canonIP: canonIP,
     rejection: rejection, toast: toast, popover: popover, confirm: confirm, closeConfirm: closeConfirm,
     empty: empty, skeletonRows: skeletonRows,
     ACTION_ICON: ACTION_ICON, methodPill: methodPill,
     methodBadge: methodBadge, methodIcon: methodIcon, actionIcon: actionIcon,
     countdown: countdown, since: since, splitUnit: splitUnit, arrowBtn: arrowBtn,
     atk: {
-      ACT: ACT, actName: actName, actTone: actTone, targetOf: targetOf, mult: attackMult, multText: multText,
-      startedMs: startedMs, protOf: protOf, mitigating: mitigating, nextRung: nextRung, key: attackKey
+      ACT: ACT, actName: actName, actTone: actTone, toneOf: actToneClass, chip: methodChip, targetOf: targetOf, mult: attackMult, multText: multText,
+      startedMs: startedMs, protOf: protOf, withdrawable: withdrawable, mitigating: mitigating, nextRung: nextRung, ladderFrom: ladderFrom, key: attackKey
     }
   };
 })(window);
