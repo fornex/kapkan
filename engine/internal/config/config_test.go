@@ -763,6 +763,19 @@ func TestNotifyChannelValidation(t *testing.T) {
 	if _, err := Parse([]byte(add("  mattermost:\n    webhook_url: \"http://127.0.0.1:8065/hooks/x\"\n"))); err != nil {
 		t.Errorf("loopback http mattermost URL rejected: %v", err)
 	}
+	// Clearing webhook_url disables the channel even with options left behind.
+	if _, err := Parse([]byte(add("  mattermost:\n    webhook_url: \"\"\n    footer: \"fra1\"\n"))); err != nil {
+		t.Errorf("disabled mattermost channel with a leftover footer rejected: %v", err)
+	}
+	// The error names the scheme and host, never the secret path.
+	for _, raw := range []string{"http://chat.example.com/hooks/SECRETTOKEN", "chat.example.com/hooks/SECRETTOKEN"} {
+		for _, ch := range []string{"slack", "mattermost"} {
+			_, err := Parse([]byte(add("  " + ch + ":\n    webhook_url: \"" + raw + "\"\n")))
+			if err == nil || strings.Contains(err.Error(), "SECRETTOKEN") {
+				t.Errorf("%s %q: error = %v, want a rejection that does not quote the path", ch, raw, err)
+			}
+		}
+	}
 	mm, err := Parse([]byte(add("  mattermost:\n    webhook_url: \"https://chat.example.com/hooks/abc\"\n" +
 		"    channel: \"noc\"\n    username: \"kapkan\"\n    footer: \"fra1 sensor\"\n")))
 	if err != nil {
@@ -785,7 +798,6 @@ func TestNotifyChannelValidation(t *testing.T) {
 		{"plain http slack url", "  slack:\n    webhook_url: \"http://hooks.example.com/x\"\n", "must be https"},
 		{"bad mattermost url", "  mattermost:\n    webhook_url: \"not a url\"\n", "mattermost.webhook_url"},
 		{"plain http mattermost url", "  mattermost:\n    webhook_url: \"http://chat.example.com/hooks/x\"\n", "must be https"},
-		{"mattermost options without url", "  mattermost:\n    channel: \"noc\"\n", "webhook_url is empty"},
 		{"email without port", "  email:\n    smtp_host: \"mail.example.com\"\n    from: \"a@b\"\n    to: [\"c@d\"]\n", "smtp_host"},
 		{"email without from", "  email:\n    smtp_host: \"mail.example.com:587\"\n    to: [\"c@d\"]\n", "email.from"},
 		{"email without recipients", "  email:\n    smtp_host: \"mail.example.com:587\"\n    from: \"a@b\"\n", "email.to"},

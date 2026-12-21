@@ -6,6 +6,7 @@ import (
 	"io"
 	"net/http"
 	"net/http/httptest"
+	"net/url"
 	"strings"
 	"testing"
 	"time"
@@ -214,7 +215,40 @@ func TestMattermostCodeSpans(t *testing.T) {
 	if got := mmCode("AS1 `evil` *org*"); got != "`AS1 'evil' *org*`" {
 		t.Errorf("mmCode = %q", got)
 	}
+	if got := mmCode("a\r\n\nb"); got != "`a   b`" {
+		t.Errorf("mmCode kept line breaks: %q", got)
+	}
 	if mmCode("") != "" {
 		t.Error("mmCode of an empty value should stay empty")
+	}
+}
+
+// TestDeliveryErrorsHideSecrets: a failed delivery is logged, and Go quotes
+// the whole request URL in transport errors. Webhook paths and the Telegram
+// bot path are secrets, so only scheme://host may survive.
+func TestDeliveryErrorsHideSecrets(t *testing.T) {
+	srv := httptest.NewServer(http.HandlerFunc(func(http.ResponseWriter, *http.Request) {}))
+	base := srv.URL
+	srv.Close() // connection refused from here on
+
+	n := New(storeFrom(t, yamlWith("")), discardLogger())
+	for _, endpoint := range []string{
+		base + "/hooks/SECRETTOKEN",
+		base + "/botSECRETTOKEN/sendMessage",
+		base + "/hook?token=SECRETTOKEN",
+	} {
+		err := n.post(context.Background(), endpoint, "application/json", []byte("{}"))
+		if err == nil {
+			t.Fatalf("post to a closed server succeeded")
+		}
+		if strings.Contains(err.Error(), "SECRETTOKEN") {
+			t.Errorf("delivery error leaks the secret: %v", err)
+		}
+		if !strings.Contains(err.Error(), base) {
+			t.Errorf("delivery error %q should still name %s", err, base)
+		}
+	}
+	if err := redactURLError(&url.Error{Op: "parse", URL: "::bad SECRETTOKEN", Err: io.EOF}); strings.Contains(err.Error(), "SECRETTOKEN") {
+		t.Errorf("unparsable URL leaks: %v", err)
 	}
 }

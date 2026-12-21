@@ -17,9 +17,9 @@ import (
 // a timestamp. The Slack channel sends one mrkdwn paragraph instead, which a
 // Mattermost channel shows as unstructured text.
 
-// Card colors: red for an attack being mitigated, amber when nothing is
-// announced (dry-run, a rejected ban), green once it ends, blue for an
-// ordinary update notice.
+// Card colors: red for a live attack start, amber for a dry-run start or a
+// rejected ban, green once the attack ends, blue for an ordinary update
+// notice (red for a security update).
 const (
 	mmRed   = "#D00000"
 	mmAmber = "#E8A200"
@@ -191,11 +191,13 @@ func sampleFields(s *engine.AttackSample) []mmField {
 }
 
 // mmCode renders v as an inline code span, so Mattermost shows it verbatim:
-// no markdown, links or mentions inside it. A code span cannot contain its
-// own delimiter, so backticks are replaced.
+// no markdown, links or mentions inside it. A backtick would close the span
+// and a blank line would end it, so both are replaced.
 func mmCode(v string) string {
 	if v == "" {
 		return ""
 	}
-	return "`" + strings.ReplaceAll(v, "`", "'") + "`"
+	return "`" + mmCodeEscaper.Replace(v) + "`"
 }
+
+var mmCodeEscaper = strings.NewReplacer("`", "'", "\r", " ", "\n", " ")

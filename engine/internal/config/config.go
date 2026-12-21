@@ -1235,8 +1235,9 @@ type Slack struct {
 // (https://<host>/hooks/<token>) as a message attachment: a status-colored
 // card with two-column fields, a footer naming the sender and the event time.
 type Mattermost struct {
-	// WebhookURL is the incoming webhook; empty disables the channel. Its path
-	// is a bearer secret, so it must be https (http only to loopback).
+	// WebhookURL is the incoming webhook; empty disables the channel (the
+	// other fields are then ignored). Its path is a bearer secret, so it must
+	// be https (http only to loopback).
 	WebhookURL string `yaml:"webhook_url"`
 	// Channel and Username override the webhook's own; the Mattermost server
 	// honors them only when its settings allow integrations to override.
@@ -3258,14 +3259,15 @@ func scrubNodeNamed(nodes []ScrubNode, name string) bool {
 
 // validateChatWebhook checks a chat incoming-webhook URL. The path of a Slack
 // or Mattermost webhook is a bearer secret; plain http would leak it. The
-// loopback exception exists for local relays and tests.
+// loopback exception exists for local relays and tests. The errors name the
+// scheme and host only: they reach the log and the config-reload audit row.
 func validateChatWebhook(field, raw string) error {
 	u, err := url.ParseRequestURI(raw)
 	if err != nil {
-		return fmt.Errorf("%s: invalid URL %q", field, raw)
+		return fmt.Errorf("%s is not a valid URL", field)
 	}
 	if u.Scheme != "https" && (u.Scheme != "http" || !isLoopbackHost(u.Hostname())) {
-		return fmt.Errorf("%s must be https (or http to a loopback address), got %q", field, raw)
+		return fmt.Errorf("%s must be https (or http to a loopback address), got %s://%s", field, u.Scheme, u.Host)
 	}
 	return nil
 }
@@ -3279,12 +3281,10 @@ func (c *Config) validateNotify() error {
 			return err
 		}
 	}
-	if mm := n.Mattermost; mm.WebhookURL != "" {
-		if err := validateChatWebhook("notify.mattermost.webhook_url", mm.WebhookURL); err != nil {
+	if n.Mattermost.WebhookURL != "" {
+		if err := validateChatWebhook("notify.mattermost.webhook_url", n.Mattermost.WebhookURL); err != nil {
 			return err
 		}
-	} else if mm.Channel != "" || mm.Username != "" || mm.Footer != "" {
-		return fmt.Errorf("notify.mattermost: channel/username/footer are set but webhook_url is empty, so nothing would be sent")
 	}
 
 	if n.Email.SMTPHost != "" {

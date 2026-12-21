@@ -9,6 +9,7 @@ import (
 	"context"
 	"crypto/tls"
 	"encoding/json"
+	"errors"
 	"fmt"
 	"log/slog"
 	"net/http"
@@ -228,7 +229,7 @@ func (n *Notifier) sendTelegram(ctx context.Context, cfg *config.Config, token s
 
 func (n *Notifier) sendWebhook(ctx context.Context, rawURL string, p Payload) {
 	if _, err := url.ParseRequestURI(rawURL); err != nil {
-		n.recordResult("webhook", fmt.Errorf("invalid webhook url: %w", err))
+		n.recordResult("webhook", fmt.Errorf("invalid webhook url: %w", redactURLError(err)))
 		return
 	}
 	body, err := json.Marshal(p)
@@ -245,18 +246,39 @@ func (n *Notifier) post(ctx context.Context, endpoint, contentType string, body 
 	defer cancel()
 	req, err := http.NewRequestWithContext(reqCtx, http.MethodPost, endpoint, bytes.NewReader(body))
 	if err != nil {
-		return err
+		return redactURLError(err)
 	}
 	req.Header.Set("Content-Type", contentType)
 	resp, err := n.client.Do(req)
 	if err != nil {
-		return err
+		return redactURLError(err)
 	}
 	defer func() { _ = resp.Body.Close() }()
 	if resp.StatusCode < 200 || resp.StatusCode >= 300 {
 		return fmt.Errorf("notification endpoint returned status %d", resp.StatusCode)
 	}
 	return nil
+}
+
+// redactURLError keeps only the scheme and host of the URL a net/url or
+// net/http error quotes. The rest is secret: a Slack or Mattermost webhook
+// path is its token, the Telegram API path carries the bot token, and a
+// generic webhook may carry one in its path or query. The error is logged.
+func redactURLError(err error) error {
+	var ue *url.Error
+	if !errors.As(err, &ue) {
+		return err
+	}
+	return fmt.Errorf("%s %s: %w", ue.Op, redactedEndpoint(ue.URL), ue.Err)
+}
+
+// redactedEndpoint renders a URL as scheme://host only.
+func redactedEndpoint(raw string) string {
+	u, err := url.Parse(raw)
+	if err != nil || u.Host == "" {
+		return "<endpoint>"
+	}
+	return u.Scheme + "://" + u.Host
 }
 
 func (n *Notifier) recordResult(channel string, err error) {
