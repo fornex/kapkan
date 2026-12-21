@@ -52,7 +52,7 @@ edge and the network-integration lab — lives at **[kapkan.io/docs](https://kap
 - **Persist** (optional) attack, traffic, audit and edge history in [ClickHouse](#storage-optional) 21.4+ — for the edge, each zone's ten-second windows per node, its telling sources (denied, challenged or would-have-been; ordinary visitors are never stored) and the fleet's node events. Best-effort by contract: a slow or down ClickHouse costs rows, never detection.
 - **Safe by construction** — see [Safety model](#safety-model).
 - **Classify** each attack from its flow sample and per-protocol rates — amplification (NTP/DNS/CLDAP/memcached/SSDP/chargen), SYN/UDP/TCP/ICMP/fragment floods — with the inferred vector in events, notifications and the API.
-- **Observe** through a REST API, Prometheus `/metrics`, an embedded operator console, and Telegram, Slack, email, webhook and exec-hook notifications.
+- **Observe** through a REST API, Prometheus `/metrics`, an embedded operator console, and Telegram, Slack, Mattermost, email, webhook and exec-hook notifications.
 
 ## Quickstart
 
@@ -132,6 +132,7 @@ key, is [kapkan.io/docs/configuration](https://kapkan.io/docs/configuration):
 | `notify.telegram.token_env` / `chat_id` | Telegram bot: the token is read from the named **environment variable**, never the file. |
 | `notify.webhook.url` | Optional generic JSON POST target for attack start/end. Payload documented in [`docs/callback-schema.json`](docs/callback-schema.json) (versioned via `schema_version`). |
 | `notify.slack.webhook_url` | Optional Slack incoming webhook. |
+| `notify.mattermost.webhook_url` / `channel` / `username` / `footer` | Optional Mattermost incoming webhook (`https://<host>/hooks/<token>`). Each event arrives as a card: the sidebar is red while an attack is being mitigated, amber in dry-run or when the ban was rejected, green when it ends; fields in two columns (target, direction, attack type, trigger, rates, top sources and ports, ban and route); the footer names the sender (default `kapkan · <hostname>`) beside the event time. `channel` and `username` override the webhook's own when the server allows it. Like Slack's, the URL must be https (http only to loopback): its path is the secret. |
 | `notify.email.smtp_host` / `from` / `to[]` / `username_env` / `password_env` / `require_tls` | Optional SMTP notifications. Credentials come from environment variables. STARTTLS is used when the server offers it and **required** when credentials are configured or `require_tls` is set; plaintext delivery to a non-loopback host is loudly logged. |
 | `notify.exec.command` / `timeout_seconds` / `format` | Optional hook executed on every attack event, no shell. The command must exist and be executable at config load. On timeout (default 10s) the hook's whole process group is killed. The hook receives a **minimal environment** (PATH/HOME/TZ/LANG/USER/TMPDIR) — the daemon's secrets are not inherited. `format` selects the convention: `kapkan` (default — event name as `argv[1]`, payload JSON on stdin, same schema as the webhook) or `fastnetmon` (see below). |
 | `api.listen` | REST API + metrics listen address. |
@@ -1335,7 +1336,7 @@ internal/storage/     optional ClickHouse persistence (attack, traffic, audit an
                       history rows)
 internal/geoip/       MaxMind ASN/country attribution of attack samples
 internal/update/      the opt-in "is there a newer release" check
-internal/notify/      Telegram, Slack, email, webhook and exec-hook notifications
+internal/notify/      Telegram, Slack, Mattermost, email, webhook and exec-hook notifications
 internal/api/         REST API, embedded console, /metrics; the scrub and edge node
                       channels (zone document, reports, ACME slots, the lever)
 internal/metrics/     the Prometheus collectors behind every /metrics

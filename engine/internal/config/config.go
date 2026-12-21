@@ -1219,13 +1219,32 @@ type Notify struct {
 	Telegram Telegram `yaml:"telegram"`
 	Webhook  Webhook  `yaml:"webhook"`
 	Slack    Slack    `yaml:"slack"`
-	Email    Email    `yaml:"email"`
-	Exec     Exec     `yaml:"exec"`
+	// Mattermost is a native Mattermost channel. Pointing the Slack channel
+	// at a Mattermost webhook also works, but renders as plain text.
+	Mattermost Mattermost `yaml:"mattermost"`
+	Email      Email      `yaml:"email"`
+	Exec       Exec       `yaml:"exec"`
 }
 
 // Slack posts notifications to a Slack incoming webhook.
 type Slack struct {
 	WebhookURL string `yaml:"webhook_url"`
+}
+
+// Mattermost posts notifications to a Mattermost incoming webhook
+// (https://<host>/hooks/<token>) as a message attachment: a status-colored
+// card with two-column fields, a footer naming the sender and the event time.
+type Mattermost struct {
+	// WebhookURL is the incoming webhook; empty disables the channel. Its path
+	// is a bearer secret, so it must be https (http only to loopback).
+	WebhookURL string `yaml:"webhook_url"`
+	// Channel and Username override the webhook's own; the Mattermost server
+	// honors them only when its settings allow integrations to override.
+	Channel  string `yaml:"channel"`
+	Username string `yaml:"username"`
+	// Footer labels the card, e.g. the site or sensor in a multi-site
+	// deployment. Empty means "kapkan · <hostname>".
+	Footer string `yaml:"footer"`
 }
 
 // Email sends notifications over SMTP. Credentials are read from the named
@@ -1333,7 +1352,7 @@ type UpdateCheck struct {
 	// public GitHub API for this repository, derived from Channel.
 	URL string `yaml:"url"`
 	// Notify also sends "update available" through the configured notification
-	// channels (Telegram/webhook/Slack/email) the first time a new version is
+	// channels (Telegram/webhook/Slack/Mattermost/email) the first time a new version is
 	// seen. Default false.
 	Notify bool `yaml:"notify"`
 }
@@ -3237,21 +3256,35 @@ func scrubNodeNamed(nodes []ScrubNode, name string) bool {
 	return false
 }
 
+// validateChatWebhook checks a chat incoming-webhook URL. The path of a Slack
+// or Mattermost webhook is a bearer secret; plain http would leak it. The
+// loopback exception exists for local relays and tests.
+func validateChatWebhook(field, raw string) error {
+	u, err := url.ParseRequestURI(raw)
+	if err != nil {
+		return fmt.Errorf("%s: invalid URL %q", field, raw)
+	}
+	if u.Scheme != "https" && (u.Scheme != "http" || !isLoopbackHost(u.Hostname())) {
+		return fmt.Errorf("%s must be https (or http to a loopback address), got %q", field, raw)
+	}
+	return nil
+}
+
 // validateNotify checks the optional notification channels and applies the
 // exec hook's default timeout.
 func (c *Config) validateNotify() error {
 	n := &c.Notify
 	if n.Slack.WebhookURL != "" {
-		u, err := url.ParseRequestURI(n.Slack.WebhookURL)
-		if err != nil {
-			return fmt.Errorf("notify.slack.webhook_url: invalid URL %q", n.Slack.WebhookURL)
+		if err := validateChatWebhook("notify.slack.webhook_url", n.Slack.WebhookURL); err != nil {
+			return err
 		}
-		// Slack webhooks are https-only and the path is a bearer secret;
-		// plain http would leak it. The loopback exception exists for
-		// local relays and tests.
-		if u.Scheme != "https" && (u.Scheme != "http" || !isLoopbackHost(u.Hostname())) {
-			return fmt.Errorf("notify.slack.webhook_url must be https (or http to a loopback address), got %q", n.Slack.WebhookURL)
+	}
+	if mm := n.Mattermost; mm.WebhookURL != "" {
+		if err := validateChatWebhook("notify.mattermost.webhook_url", mm.WebhookURL); err != nil {
+			return err
 		}
+	} else if mm.Channel != "" || mm.Username != "" || mm.Footer != "" {
+		return fmt.Errorf("notify.mattermost: channel/username/footer are set but webhook_url is empty, so nothing would be sent")
 	}
 
 	if n.Email.SMTPHost != "" {

@@ -939,6 +939,24 @@
           },
           "type": "object"
         },
+        "mattermost": {
+          "additionalProperties": false,
+          "properties": {
+            "channel": {
+              "type": "string"
+            },
+            "footer": {
+              "type": "string"
+            },
+            "username": {
+              "type": "string"
+            },
+            "webhook_url": {
+              "type": "string"
+            }
+          },
+          "type": "object"
+        },
         "slack": {
           "additionalProperties": false,
           "properties": {

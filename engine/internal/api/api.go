@@ -770,11 +770,12 @@ func (s *Server) handleStatus(w http.ResponseWriter, r *http.Request) {
 		}
 		// Notify exposes only WHICH channels are enabled, never tokens/URLs.
 		resp["notify"] = map[string]any{
-			"telegram": cfg.Notify.Telegram.ChatID != "" || cfg.Notify.Telegram.TokenEnv != "",
-			"webhook":  cfg.Notify.Webhook.URL != "",
-			"slack":    cfg.Notify.Slack.WebhookURL != "",
-			"email":    cfg.Notify.Email.SMTPHost != "",
-			"exec":     cfg.Notify.Exec.Command != "",
+			"telegram":   cfg.Notify.Telegram.ChatID != "" || cfg.Notify.Telegram.TokenEnv != "",
+			"webhook":    cfg.Notify.Webhook.URL != "",
+			"slack":      cfg.Notify.Slack.WebhookURL != "",
+			"mattermost": cfg.Notify.Mattermost.WebhookURL != "",
+			"email":      cfg.Notify.Email.SMTPHost != "",
+			"exec":       cfg.Notify.Exec.Command != "",
 		}
 	}
 	writeJSON(w, http.StatusOK, resp)

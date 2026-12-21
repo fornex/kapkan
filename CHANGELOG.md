@@ -19,6 +19,23 @@ security-relevant.
 
 ## [Unreleased]
 
+### Config changes
+
+- **Added** `notify.mattermost` (`webhook_url`, optional `channel`, `username`, `footer`): a native
+  Mattermost channel. No migration: existing configs are unaffected, and a Slack channel pointed at
+  a Mattermost webhook keeps working as before.
+
+### Added
+
+- **notifications:** native Mattermost cards (#16). Each attack start and end, and each update
+  notice, arrives as a message attachment instead of a plain-text paragraph. The sidebar is red
+  while an attack is being mitigated, amber in dry-run or when the ban was rejected, and green
+  when the attack ends. Target, direction, attack type, protocol, trigger, rates, top sources, top
+  source AS and ports, and the ban sit in two columns, with the route below them. The footer names
+  the sender (`kapkan · <hostname>` by default, or `footer` for a site or sensor label) beside the
+  event time. Like Slack's, the webhook URL must be https (http only to loopback). The console and
+  `/api/v1/status` list the channel as `mattermost`.
+
 ## [1.10.0] - 2026-12-15
 
 ### Added

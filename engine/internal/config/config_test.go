@@ -760,6 +760,18 @@ func TestNotifyChannelValidation(t *testing.T) {
 	if _, err := Parse([]byte(add("  slack:\n    webhook_url: \"http://127.0.0.1:9000/hook\"\n"))); err != nil {
 		t.Errorf("loopback http slack URL rejected: %v", err)
 	}
+	if _, err := Parse([]byte(add("  mattermost:\n    webhook_url: \"http://127.0.0.1:8065/hooks/x\"\n"))); err != nil {
+		t.Errorf("loopback http mattermost URL rejected: %v", err)
+	}
+	mm, err := Parse([]byte(add("  mattermost:\n    webhook_url: \"https://chat.example.com/hooks/abc\"\n" +
+		"    channel: \"noc\"\n    username: \"kapkan\"\n    footer: \"fra1 sensor\"\n")))
+	if err != nil {
+		t.Fatalf("mattermost channel rejected: %v", err)
+	}
+	if got := mm.Notify.Mattermost; got.WebhookURL != "https://chat.example.com/hooks/abc" || got.Channel != "noc" ||
+		got.Username != "kapkan" || got.Footer != "fra1 sensor" {
+		t.Errorf("mattermost config = %+v", got)
+	}
 
 	nonExec := filepath.Join(t.TempDir(), "data.txt")
 	if err := os.WriteFile(nonExec, []byte("x"), 0o600); err != nil {
@@ -771,6 +783,9 @@ func TestNotifyChannelValidation(t *testing.T) {
 	}{
 		{"bad slack url", "  slack:\n    webhook_url: \"not a url\"\n", "slack.webhook_url"},
 		{"plain http slack url", "  slack:\n    webhook_url: \"http://hooks.example.com/x\"\n", "must be https"},
+		{"bad mattermost url", "  mattermost:\n    webhook_url: \"not a url\"\n", "mattermost.webhook_url"},
+		{"plain http mattermost url", "  mattermost:\n    webhook_url: \"http://chat.example.com/hooks/x\"\n", "must be https"},
+		{"mattermost options without url", "  mattermost:\n    channel: \"noc\"\n", "webhook_url is empty"},
 		{"email without port", "  email:\n    smtp_host: \"mail.example.com\"\n    from: \"a@b\"\n    to: [\"c@d\"]\n", "smtp_host"},
 		{"email without from", "  email:\n    smtp_host: \"mail.example.com:587\"\n    to: [\"c@d\"]\n", "email.from"},
 		{"email without recipients", "  email:\n    smtp_host: \"mail.example.com:587\"\n    from: \"a@b\"\n", "email.to"},

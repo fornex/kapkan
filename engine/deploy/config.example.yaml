@@ -380,6 +380,11 @@ notify:
     # payload schema: docs/callback-schema.json (check schema_version)
   slack:
     webhook_url: "" # optional: Slack incoming webhook
+  mattermost: # optional: native Mattermost cards (colored status, paired fields)
+    webhook_url: "" # "https://chat.example.com/hooks/<token>"
+    # channel: "noc" # overrides the webhook's channel, if the server allows
+    # username: "kapkan" # overrides the webhook's display name, if allowed
+    # footer: "fra1 sensor" # site/sensor label; default "kapkan · <hostname>"
   email: # optional: SMTP; credentials from env vars
     smtp_host: "" # "mail.example.com:587"; empty disables
     from: ""
