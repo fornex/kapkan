@@ -167,7 +167,12 @@ func (c *itConsumer) served() string {
 	return c.last
 }
 
-func TestEdgeSteerAgainstARealNode(t *testing.T) {
+// startSteeringNode runs kapkan edge with steering on for the node itself (no VIPs,
+// disable_ipv6, interval 1 s, recover_after 3), its :443 a TLS listener, state.json
+// present (no new-node drain), and the CLI's seams on the same kernel and probe
+// (restored at cleanup). stop is idempotent and also a cleanup.
+func startSteeringNode(t *testing.T) (cfg, listen string, logs *syncBuffer, stop func()) {
+	t.Helper()
 	const token = "it-agent-token"
 	doc := edgedoc.Empty()
 	doc.Zones = append(doc.Zones, edgedoc.Zone{
@@ -180,7 +185,7 @@ func TestEdgeSteerAgainstARealNode(t *testing.T) {
 	}
 	brain := &itBrain{token: token, node: "edge-1", doc: raw, etag: `"v1"`}
 	srv := httptest.NewServer(brain)
-	defer srv.Close()
+	t.Cleanup(srv.Close)
 
 	// Unix socket paths are short (104 bytes on darwin); t.TempDir is long.
 	base, err := os.MkdirTemp("", "ks")
@@ -195,12 +200,12 @@ func TestEdgeSteerAgainstARealNode(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	listen := pick.Addr().String()
+	listen = pick.Addr().String()
 	_ = pick.Close()
 	// The node itself is the target (no VIPs; 127.0.0.1 alone under
 	// disable_ipv6): edge.yaml refuses a loopback VIP, and a VIP this host
 	// does not hold probes blind.
-	cfg := writeEdgeYAML(t, fmt.Sprintf(`controller:
+	cfg = writeEdgeYAML(t, fmt.Sprintf(`controller:
   url: %s
   token_env: KAPKAN_TEST_EDGE_TOKEN
   name: edge-1
@@ -243,8 +248,8 @@ steering:
 		t.Fatal(err)
 	}
 
-	var logs syncBuffer
-	opt := edgeNodeOptions(ec, token, nil, slog.New(slog.NewTextHandler(&logs, &slog.HandlerOptions{Level: slog.LevelDebug})))
+	logs = &syncBuffer{}
+	opt := edgeNodeOptions(ec, token, nil, slog.New(slog.NewTextHandler(logs, &slog.HandlerOptions{Level: slog.LevelDebug})))
 	opt.Tester, opt.Reloader = itTerminator{}, itTerminator{}
 	opt.Prober = func(context.Context, string) (apply.Terminator, error) {
 		return apply.Terminator{Kind: "nginx", Version: "1.99.0", Core: "1.99.0", TLSLibrary: "OpenSSL 3.5.7"}, nil
@@ -258,7 +263,7 @@ steering:
 	done := make(chan error, 1)
 	go func() { done <- n.Run(ctx) }()
 	var stopOnce sync.Once
-	stop := func() {
+	stop = func() {
 		stopOnce.Do(func() {
 			cancel()
 			select {
@@ -272,6 +277,11 @@ steering:
 		})
 	}
 	t.Cleanup(stop)
+	return cfg, listen, logs, stop
+}
+
+func TestEdgeSteerAgainstARealNode(t *testing.T) {
+	cfg, listen, logs, stop := startSteeringNode(t)
 	fail := func(format string, args ...any) {
 		t.Helper()
 		t.Fatalf(format+"\nthe node's log:\n%s", append(args, logs.String())...)
