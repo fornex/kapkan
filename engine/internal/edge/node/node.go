@@ -853,6 +853,9 @@ func (n *Node) buildReport() api.EdgeReport {
 	}
 	rep.Zones = n.reportZones(time.Now())
 	n.mu.Unlock()
+	// Steering's block, from the sampler's own snapshot: SteeringStatus takes
+	// its readers' lock only, never n.mu.
+	rep.Steering = steerReportOf(n.SteeringStatus(), steerSpeaker(n.opt.Steering.Consumer), time.Now())
 	if n.certs != nil {
 		for _, c := range n.certs.Inventory() {
 			rep.Certs = append(rep.Certs, api.EdgeReportCert{Zone: c.Zone, NotAfter: c.NotAfter, Issuer: c.Issuer})
@@ -877,7 +880,9 @@ func (n *Node) report() api.EdgeReport {
 // cut counted; then the terminator's h3 zone-name lists (bare names, the
 // least valuable bytes); then certificate entries from the (zone-sorted) tail;
 // then zones from their tail — all counted too, so the brain knows what it is
-// missing and can say "short", not "nobody".
+// missing and can say "short", not "nobody". The steering block (E7.4) is
+// never cut: it is bounded by construction (under 20 KiB at 64 targets), and
+// a verdict the brain shows must be whole.
 func trimReport(rep api.EdgeReport) api.EdgeReport {
 	fits := func() bool {
 		body, err := json.Marshal(rep)

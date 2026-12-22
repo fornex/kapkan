@@ -118,6 +118,14 @@ steering:
   hold_down:
     min_seconds: 10
     max_seconds: 60
+  # The name your speaker's consumer reads GET /steer under (?consumer=, or
+  # `kapkan edge -steer -consumer NAME`). The node's report counts that
+  # reader's reads alone, the brain's inventory warns when it has not read a
+  # verdict for 30 s, and -wait waits for it. Empty: the shipped bird2
+  # consumer (kapkan-steer-bird). A speaker driven through `kapkan edge
+  # -steer` names itself here: the name it passes with -consumer, or
+  # kapkan-edge-steer without one. A monitor reads under any other name.
+  # consumer: kapkan-steer-bird
   # The addresses (never prefixes) your speaker announces from this node;
   # empty means one verdict for the node itself.
   vips:

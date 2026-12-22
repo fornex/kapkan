@@ -727,14 +727,14 @@
   }
 
   /* The fleet's events, last 24 hours. The kinds are an enum so a kapkan
-     newer than this console renders its seventeenth kind as its raw name
+     newer than this console renders a kind it does not know as its raw name
      (I.label falls back to the key) instead of dropping it. */
   var EVENT_KIND_BADGE = {
     node_alive: "badge--calm", terminator_alive: "badge--calm", generation_installed: "badge--calm",
     cert_issued: "badge--calm", cert_renewed: "badge--calm", challenge_ended: "badge--calm",
     node_lost: "badge--active", generation_refused: "badge--active", cert_gone: "badge--active",
     clock_skew: "badge--active", report_truncated: "badge--elev", challenge_started: "badge--elev",
-    dry_run: "badge--dry"
+    dry_run: "badge--dry", steer_advice: "badge--elev"
   };
   function edgeEventsCard(ctx) {
     var st = ctx.state.edgeEvents;
@@ -1470,6 +1470,92 @@
     ]);
   }
 
+  /* ===== STEERING (E7.4): what each node asks its own BGP speaker to do =====
+     Self-contained, to be lifted unchanged into the redesigned view: the cell
+     and the banners read nodes[].steering, nodes[].alive, nodes[].reported_at
+     and steer_advice from GET /api/v1/edge/nodes, and nothing else.
+
+     "Requested", never "announced": Kapkan reads no routing table, only the
+     verdict each node serves its own speaker on loopback, as its report says.
+     A request to take an address out (withdraw, drain) is amber, never red:
+     red is a live attack and nothing else. The ways out come first. A claim
+     the brain no longer counts — a lost node's, or a stale one — is muted
+     and says when it was reported. The times are on the brain's clock, like
+     reported_at, so a node whose clock is off reads true here. */
+  var STEER_TONE = { announce: "badge--calm", withdraw: "badge--elev", drain: "badge--elev", unknown: "badge--muted" };
+  var STEER_RANK = { withdraw: 0, drain: 1, unknown: 2, announce: 3 };
+  var STEER_SHOWN = 6, STEER_BANNERS = 3, STEER_ADDRS = 3;
+  var STEER_HINTS = { refused: true, not_tls: true, unbound: true, drained: true, new_node: true };
+  /* a relative time, or null for a missing or unparsable one: I.rel throws
+     on an invalid date, and a node's claim must never blank the view */
+  function steerRel(iso) {
+    var d = iso ? new Date(iso) : null;
+    return d && !isNaN(d.getTime()) ? I.rel(d) : null;
+  }
+  function edgeNodeSteerCell(n, unreadAfter) {
+    var s = n.steering;
+    if (!s) return h("td", { class: "td-muted", text: "—" });
+    if (!s.enabled) return h("td", {}, h("span", { class: "td-muted", text: I.t("en.steer.off") }));
+    var old = s.stale || !n.alive;
+    var unread = {};
+    if (!old) (s.unread || []).forEach(function (a) { unread[a] = true; });
+    var rank = function (r) { return STEER_RANK[r.verdict] != null ? STEER_RANK[r.verdict] : 2; };
+    var reqs = (s.requested || []).slice().sort(function (a, b) {
+      return rank(a) - rank(b) || (unread[b.address] ? 1 : 0) - (unread[a.address] ? 1 : 0);
+    });
+    var kids = [];
+    if (old) kids.push(h("div", { class: "td-muted", text: I.t("en.steer.stale", { t: steerRel(n.reported_at) || I.t("common.na") }) }));
+    reqs.slice(0, STEER_SHOWN).forEach(function (r) {
+      var addr = r.address === "node" ? I.t("en.steer.node") : r.address;
+      var since = steerRel(r.since);
+      var title = I.label("steerReason", r.reason || "") + (since ? " · " + since : "");
+      var line = [K.badge(old ? "badge--muted" : STEER_TONE[r.verdict] || "badge--muted", addr + " · " + I.label("steerVerdict", r.verdict), null, title)];
+      if (unread[r.address]) {
+        line.push(r.consumed_at
+          ? K.badge("badge--elev", I.t("en.steer.unread"), "clock", I.t("en.steer.unread.title", { s: unreadAfter }))
+          : K.badge("badge--elev", I.t("en.steer.never"), "clock", I.t("en.steer.never.title")));
+      }
+      kids.push(h("div", { class: "row wrap", style: { gap: "4px" } }, line));
+    });
+    if (reqs.length > STEER_SHOWN) {
+      kids.push(K.badge("badge--muted", I.t("en.steer.more", { n: I.num(reqs.length - STEER_SHOWN) }), null,
+        reqs.slice(STEER_SHOWN).map(function (r) { return r.address + " · " + I.label("steerVerdict", r.verdict); }).join("\n")));
+    }
+    var read = s.consumer && steerRel(s.consumed_at);
+    if (read) {
+      kids.push(h("div", { class: "row wrap td-muted", style: { gap: "4px" } }, [
+        h("span", { text: I.t("en.steer.readby", { c: s.consumer.name, t: read }) }),
+        s.consumer.dry ? K.badge("badge--dry", I.t("mode.dryrun")) : null
+      ]));
+    }
+    return h("td", {}, kids);
+  }
+  /* One banner per shared cause — a verdict, a reason and the same nodes —
+     listing its addresses, at most STEER_BANNERS of them; a fleet-wide
+     failure on 64 addresses is one banner, not 64. */
+  function edgeSteerAdviceBanners(list) {
+    var groups = [], byKey = {};
+    (list || []).forEach(function (a) {
+      var key = [a.verdict, a.reason, (a.nodes || []).join(","), a.carrying].join("|");
+      if (!byKey[key]) { byKey[key] = { a: a, addrs: [] }; groups.push(byKey[key]); }
+      byKey[key].addrs.push(a.address === "node" ? I.t("en.steer.nodes") : a.address);
+    });
+    var out = groups.slice(0, STEER_BANNERS).map(function (g) {
+      var a = g.a, nodes = a.nodes || [];
+      var addrs = g.addrs.slice(0, STEER_ADDRS).join(", ") +
+        (g.addrs.length > STEER_ADDRS ? " " + I.t("en.steer.more", { n: I.num(g.addrs.length - STEER_ADDRS) }) : "");
+      var text = I.plural(a.carrying, "edgeSteerAdvice", { a: addrs, k: I.num(nodes.length),
+        v: I.label("steerVerdict", a.verdict), r: I.label("steerReason", a.reason), nodes: nodes.join(", ") });
+      if (STEER_HINTS[a.reason]) text += " " + I.t("en.steer.hint." + a.reason);
+      return h("div", { class: "banner banner--dry", attrs: { role: "status" } }, [
+        w.icon("shield-alert"), h("span", { class: "banner__txt", text: text })]);
+    });
+    if (groups.length > STEER_BANNERS) {
+      out.push(h("p", { class: "td-muted", text: I.t("en.steer.more", { n: I.num(groups.length - STEER_BANNERS) }) }));
+    }
+    return out;
+  }
+
   /* An unbound agent token is a fleet-wide credential: it may poll and report
      as ANY node. The brain keeps accepting it (bindings are a migration, not
      a flag day), so nothing else on this page would say so — hence a banner
@@ -1503,6 +1589,7 @@
         w.icon("shield-alert"), h("span", { class: "banner__txt", text: I.t("en.error") })]));
     } else {
       if (st.unbound.length) children.push(edgeUnboundBanner(st.unbound));
+      edgeSteerAdviceBanners(st.advice).forEach(function (b) { children.push(b); });
       var rows = st.list.map(function (n) {
         var rep = n.report;
         var groups = n.hostgroups || [];
@@ -1522,6 +1609,7 @@
           ] : h("span", { text: I.t("nd.noreport") })),
           edgeNodeTerminatorCell(rep),
           edgeNodeH3Cell(rep),
+          edgeNodeSteerCell(n, st.unreadAfter),
           edgeNodeCertsCell(rep),
           h("td", { class: "td-muted", text: n.last_seen ? I.rel(new Date(n.last_seen)) : I.t("nd.never") })
         ]);
@@ -1536,7 +1624,7 @@
              about its own terminator, so it carries the "(reported)" label
              every other claim column on this row carries */
           h("thead", {}, h("tr", {}, [V.th("col.node"), V.th("col.state"), V.th("en.tokens"), V.th("en.scope"),
-            V.thNum("en.zones"), V.th("en.version"), V.th("en.terminator"), V.th("en.h3"), V.th("en.certs"), V.th("nd.lastseen")])),
+            V.thNum("en.zones"), V.th("en.version"), V.th("en.terminator"), V.th("en.h3"), V.th("en.steer"), V.th("en.certs"), V.th("nd.lastseen")])),
           h("tbody", {}, rows)
         ]))
       ]));

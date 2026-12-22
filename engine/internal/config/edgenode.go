@@ -18,6 +18,7 @@ import (
 	"net/url"
 	"os"
 	"path/filepath"
+	"regexp"
 	"strings"
 	"time"
 
@@ -122,6 +123,14 @@ type EdgeSteering struct {
 	FailWindow      int          `yaml:"fail_window"`
 	RecoverAfter    int          `yaml:"recover_after"`
 	HoldDown        EdgeHoldDown `yaml:"hold_down"`
+	// Consumer is the reader name the operator's speaker reads GET /steer
+	// under (?consumer=, or `kapkan edge -steer -consumer`). The self-report
+	// counts that reader's reads alone, and -wait waits for it when no
+	// -consumer is given, so a monitor reading the verdict never passes for
+	// the speaker. Empty: kapkan-steer-bird, the shipped bird2 consumer. A
+	// speaker driven through `kapkan edge -steer` sets it to the name it
+	// passes with -consumer, or to kapkan-edge-steer without one.
+	Consumer string `yaml:"consumer"`
 	// VIPs are the addresses — never prefixes — the operator's speaker
 	// announces from this node; empty means one verdict for the node itself.
 	VIPs []string `yaml:"vips"`
@@ -133,6 +142,25 @@ type EdgeSteering struct {
 type EdgeHoldDown struct {
 	MinSeconds int `yaml:"min_seconds"`
 	MaxSeconds int `yaml:"max_seconds"`
+}
+
+// steeringConsumerRe is the node's reader-name pattern (GET
+// /steer?consumer=); internal/edge/node pins the two to each other.
+var steeringConsumerRe = regexp.MustCompile(`^[A-Za-z0-9][A-Za-z0-9._-]{0,63}$`)
+
+// CheckSteeringConsumer validates steering.consumer: empty, or a name the
+// node records as given — never anonymous or invalid, the names it gives the
+// readers it cannot name.
+func CheckSteeringConsumer(name string) error {
+	switch {
+	case name == "":
+		return nil
+	case name == "anonymous" || name == "invalid":
+		return fmt.Errorf("steering.consumer %q is reserved: kapkan edge records an unnamed reader as anonymous and a badly named one as invalid", name)
+	case !steeringConsumerRe.MatchString(name):
+		return fmt.Errorf("steering.consumer %q is not a reader name: a letter or a digit, then up to 63 letters, digits, '.', '_' or '-'", name)
+	}
+	return nil
 }
 
 // MaxSteeringVIPs bounds steering.vips: each is a probe per tick and a
@@ -243,6 +271,9 @@ func (e *EdgeNodeConfig) validateSteering() error {
 		if k.seconds && k.v > maxSteerSeconds {
 			return fmt.Errorf("steering.%s %d is out of range", k.name, k.v)
 		}
+	}
+	if err := CheckSteeringConsumer(s.Consumer); err != nil {
+		return err
 	}
 	if err := s.SteerConfig().Validate(); err != nil {
 		return fmt.Errorf("steering: %w", err)

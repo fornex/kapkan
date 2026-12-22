@@ -277,6 +277,15 @@ func TestLocaleParityRegistered(t *testing.T) {
 // four: a live attack whose ban was lifted, which Kapkan does not mitigate
 // again while it lasts, and how XDP rules read while the kernel only
 // watches — the note, a rule's count and the total (737 + 4 = 741).
+//
+// Steering's witness (E7.4) added two members to edgeEventKind,
+// steer_changed and steer_advice (59 + 2 = 61); then the Request filters
+// view's Requested column and its advice banners added sixteen en.steer*
+// strings (741 + 16 = 757) — the column and its states, a claim's age and
+// the "more" line, and a hint per reason an address is taken out for — one
+// plural key, edgeSteerAdvice (31 + 1 = 32 keys; in en, 62 + 2 = 64 forms),
+// and two enum groups, steerVerdict (four members) and steerReason (eight)
+// (9 + 2 = 11 groups; 61 + 12 = 73).
 func TestLocaleParityParserSelfCheck(t *testing.T) {
 	en := loadCatalogs(t)[baseLocale]
 	for _, tc := range []struct {
@@ -285,11 +294,11 @@ func TestLocaleParityParserSelfCheck(t *testing.T) {
 		want   int
 	}{
 		{"units", 0, 4},
-		{"plurals", 1, 31},
-		{"plurals", 0, 62},  // 31 keys × {one, other}: recentAttacks + edgeNodesUp, edgeWatchOnlyNodes, edgeReportingNodes, edgeActiveOnNodes, edgeBitingNodes + edgeH3ReadyNodes, edgeH3StillServing (E5.5) + edgeUnboundTokens (E6.7) + fourteen ov* (the Overview and its diagram) + four at* (the Attacks screens) + three mi* and hsWatched (Mitigation and Hosts)
-		{"strings", 0, 741}, // +23: nav.nodes, col.node, nd.*; +32: nav.edge, ed.* (E4.5); +12: ed.h3* (E5.5); +34: ed.tenant/placement + nav.edgenodes + en.* (E6.7 fleet); +36: ed.hist/srcs/ev/state (E6.7 history); +34: ed.lever.* (E6.8); +4: duty.* (the duty light); −13 +18: the redesigned top bar, tabs and theme; −14 +111 +33: the redesigned Overview and its diagram; −62 +155: the Attacks screens and an attack's page; −52 +105: the Mitigation and Hosts pages; +12 +4: the redesign's review
-		{"enums", 1, 9},
-		{"enums", 0, 59}, // +16: edgeEventKind (E6.7)
+		{"plurals", 1, 32},
+		{"plurals", 0, 64},  // 32 keys × {one, other}: recentAttacks + edgeNodesUp, edgeWatchOnlyNodes, edgeReportingNodes, edgeActiveOnNodes, edgeBitingNodes + edgeH3ReadyNodes, edgeH3StillServing (E5.5) + edgeUnboundTokens (E6.7) + fourteen ov* (the Overview and its diagram) + four at* (the Attacks screens) + three mi* and hsWatched (Mitigation and Hosts) + edgeSteerAdvice (E7.4)
+		{"strings", 0, 757}, // +23: nav.nodes, col.node, nd.*; +32: nav.edge, ed.* (E4.5); +12: ed.h3* (E5.5); +34: ed.tenant/placement + nav.edgenodes + en.* (E6.7 fleet); +36: ed.hist/srcs/ev/state (E6.7 history); +34: ed.lever.* (E6.8); +4: duty.* (the duty light); −13 +18: the redesigned top bar, tabs and theme; −14 +111 +33: the redesigned Overview and its diagram; −62 +155: the Attacks screens and an attack's page; −52 +105: the Mitigation and Hosts pages; +12 +4: the redesign's review; +16: en.steer* (E7.4)
+		{"enums", 1, 11},
+		{"enums", 0, 73}, // +16: edgeEventKind (E6.7); +2 edgeEventKind, +4 steerVerdict, +8 steerReason (E7.4)
 		{"enumsShort", 1, 1},
 		{"enumsShort", 0, 5},
 	} {
@@ -333,6 +342,63 @@ func TestLocaleEdgeEventKindsMatchWritePath(t *testing.T) {
 	for _, k := range extra {
 		t.Errorf("%s/%s.js: enums.edgeEventKind labels %q, which edgeEventKindList does not emit — a renamed or dropped kind leaves a label nothing can reach",
 			localesDir, baseLocale, k)
+	}
+}
+
+// TestLocaleSteerEnumsMatchWire pins the console's steering labels to the
+// steering wire (edge_steer_wire.go): enums.steerVerdict to the four verdicts
+// a claim names, enums.steerReason to EdgeSteerReasons.
+//
+// The Requested column and the advice banners show a value they have no label
+// for as sent, so a verdict or a reason added on the Go side with no label
+// ships as its raw token in five languages with every other gate green; a
+// label for a value the wire no longer carries is dead weight a translator
+// keeps re-translating, so both directions fail. The banners' hints are
+// computed keys (en.steer.hint.<reason>), which TestLocaleKeysUsedExist sees
+// only as their prefix, so each one the banner asks for is checked here.
+func TestLocaleSteerEnumsMatchWire(t *testing.T) {
+	en := loadCatalogs(t)[baseLocale]
+	enums := en.fields["enums"]
+	if enums == nil {
+		t.Fatalf("%s.js: no top-level %q", baseLocale, "enums")
+	}
+	for _, g := range []struct {
+		group string
+		wire  []string
+	}{
+		{"steerVerdict", []string{EdgeSteerAnnounce, EdgeSteerWithdraw, EdgeSteerDrain, EdgeSteerUnknown}},
+		{"steerReason", EdgeSteerReasons},
+	} {
+		labels := enums.fields[g.group]
+		if labels == nil {
+			t.Errorf("%s.js: enums.%s is missing — the Requested column and the advice banners would show every value as its raw name", baseLocale, g.group)
+			continue
+		}
+		missing, extra := diffKeys(g.wire, labels.paths("", 0))
+		for _, k := range missing {
+			t.Errorf("%s/%s.js: enums.%s has no entry for %q, which a node's steering claim carries — the console renders the raw name in every language",
+				localesDir, baseLocale, g.group, k)
+		}
+		for _, k := range extra {
+			t.Errorf("%s/%s.js: enums.%s labels %q, which edge_steer_wire.go does not carry — a renamed or dropped value leaves a label nothing can reach",
+				localesDir, baseLocale, g.group, k)
+		}
+	}
+
+	strs := en.fields["strings"]
+	if strs == nil {
+		t.Fatalf("%s.js: no top-level %q", baseLocale, "strings")
+	}
+	have := make(map[string]bool)
+	for _, k := range strs.paths("", 0) {
+		have[k] = true
+	}
+	// views2.js STEER_HINTS: the reasons that take an address out.
+	for _, r := range []string{"refused", "not_tls", "unbound", "drained", "new_node"} {
+		if key := "en.steer.hint." + r; !have[key] {
+			t.Errorf("%s/%s.js: strings has no %q — an advice banner for reason %q would end without its hint, in every language",
+				localesDir, baseLocale, key, r)
+		}
 	}
 }
 

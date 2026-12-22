@@ -244,13 +244,15 @@ func (s *Server) handleEdgeHistorySources(w http.ResponseWriter, r *http.Request
 }
 
 // edgeEventKindList is the closed set of kinds the write path emits
-// (edge_history.go) and a kind filter may name — the sixteen kapkan.io/docs/api lists,
-// in the order it lists them. The test pins the count against the docs.
+// (edge_history.go, and edge_steer.go for steer_changed and steer_advice) and
+// a kind filter may name — kapkan.io/docs/api lists them in this order. The
+// test pins the count.
 var edgeEventKindList = []string{
 	EventNodeAlive, EventNodeLost, EventVersion, EventDryRun, EventDocumentRendered,
 	EventGenerationInstalled, EventGenerationRefused, EventTerminatorAlive, EventH3State,
 	EventCertIssued, EventCertRenewed, EventCertGone, EventChallengeStarted, EventChallengeEnded,
 	EventClockSkew, EventReportTruncated,
+	EventSteerChanged, EventSteerAdvice,
 }
 
 var edgeEventKinds = func() map[string]bool {

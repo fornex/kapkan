@@ -1486,27 +1486,39 @@ func TestEdgeSignalWait(t *testing.T) {
 		}
 	})
 
-	// Without -consumer any named reader may be the speaker. A live read
-	// beside a reader reading in dry mode right now — a monitor's -steer,
-	// never dry, beside a speaker watching first — cannot be told from the
-	// speaker's, so it does not count, and -wait says so (10): `drain -wait
-	// && systemctl stop nginx` must not go on while the speaker announces.
-	// -consumer names the speaker, and a dry name nobody has read under for
-	// longer than the grace blocks nothing.
+	// Without the speaker's name — -consumer's, else steering.consumer's —
+	// any named reader may be the speaker. A live read beside a reader
+	// reading in dry mode right now — a monitor's -steer, never dry, beside a
+	// speaker watching first — cannot be told from the speaker's, so it does
+	// not count, and -wait says so (10): `drain -wait && systemctl stop nginx`
+	// must not go on while the speaker announces. The speaker's name settles
+	// it, -consumer over steering.consumer, and then a monitor's live read
+	// never passes for a speaker that has not read; a dry name nobody has
+	// read under for longer than the grace blocks nothing.
 	for _, c := range []struct {
 		name, consumer string
-		dryAgo         time.Duration
-		want           int
-		wantErr        []string
+		// yamlConsumer is edge.yaml's steering.consumer.
+		yamlConsumer string
+		dryAgo       time.Duration
+		want         int
+		minTime      time.Duration
+		wantErr      []string
 	}{
 		{name: "a live read beside a consumer reading dry", dryAgo: 200 * time.Millisecond, want: exitNotEnforcing, wantErr: []string{
 			"kapkan edge: 192.0.2.10: drain read in dry mode by bird at ",
 			", and live by nagios at ",
-			"without -consumer, -wait cannot tell your speaker from a monitor; name the speaker's consumer with -consumer NAME",
+			"without the speaker's name, -wait cannot tell your speaker from a monitor; name its consumer in steering.consumer or with -consumer NAME",
 		}},
 		{name: "the same, -consumer naming the live one", consumer: "nagios", dryAgo: 200 * time.Millisecond, want: exitOK, wantErr: []string{"192.0.2.10: drain read by nagios at "}},
 		{name: "the same, -consumer naming the dry one", consumer: "bird", dryAgo: 200 * time.Millisecond, want: exitNotEnforcing, wantErr: []string{"192.0.2.10: drain read only by a consumer in dry mode (bird at "}},
 		{name: "a dry name not read for an hour", dryAgo: time.Hour, want: exitOK, wantErr: []string{"192.0.2.10: drain read by nagios at "}},
+		{name: "the same, steering.consumer naming the live one", yamlConsumer: "nagios", dryAgo: 200 * time.Millisecond, want: exitOK, wantErr: []string{"192.0.2.10: drain read by nagios at "}},
+		{name: "the same, steering.consumer naming the dry one", yamlConsumer: "bird", dryAgo: 200 * time.Millisecond, want: exitNotEnforcing, wantErr: []string{"192.0.2.10: drain read only by a consumer in dry mode (bird at "}},
+		{name: "the same, -consumer over steering.consumer", consumer: "nagios", yamlConsumer: "bird", dryAgo: 200 * time.Millisecond, want: exitOK, wantErr: []string{"192.0.2.10: drain read by nagios at "}},
+		{name: "steering.consumer naming a speaker that never read", yamlConsumer: "mybird", dryAgo: time.Hour, want: exitError, minTime: 2 * time.Second, wantErr: []string{
+			"no consumer read 192.0.2.10's drain",
+			"ignored other readers: nagios at ",
+		}},
 	} {
 		t.Run(c.name, func(t *testing.T) {
 			t.Parallel()
@@ -1519,11 +1531,17 @@ func TestEdgeSignalWait(t *testing.T) {
 			})
 			state := t.TempDir()
 			seedSteerState(t, state, nil)
-			args := []string{"-config", steerYAML(t, d.addr(), state), "-s", "drain", "-vip", "192.0.2.10", "-wait"}
+			body := steerYAMLBody(d.addr(), state)
+			if c.yamlConsumer != "" {
+				body += "  consumer: " + c.yamlConsumer + "\n"
+			}
+			args := []string{"-config", writeEdgeYAML(t, body), "-s", "drain", "-vip", "192.0.2.10", "-wait"}
 			if c.consumer != "" {
 				args = append(args, "-consumer", c.consumer)
 			}
+			start := time.Now()
 			code, _, stderr := runEdgeCLIOut(t, args...)
+			elapsed := time.Since(start)
 			if code != c.want {
 				t.Fatalf("code=%d, want %d; stderr:\n%s", code, c.want, stderr)
 			}
@@ -1531,6 +1549,9 @@ func TestEdgeSignalWait(t *testing.T) {
 				if !strings.Contains(stderr, w) {
 					t.Errorf("stderr lacks %q:\n%s", w, stderr)
 				}
+			}
+			if elapsed < c.minTime {
+				t.Errorf("took %v; want at least the bound, %v", elapsed, c.minTime)
 			}
 		})
 	}

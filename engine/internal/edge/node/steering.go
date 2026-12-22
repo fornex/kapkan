@@ -20,8 +20,9 @@ package node
 // with defer: a panic that net/http or a tick recovers with a lock held would
 // wedge a live node, and systemd never restarts a live process. Nothing is
 // encoded under readsMu. The order is n.mu before readsMu, never the other
-// way (E7.4's report holds n.mu and reads SteeringStatus), and the sampler
-// never takes renderMu, which is held through `nginx -t`.
+// way (a caller holding n.mu may read SteeringStatus; the report reads it
+// after releasing n.mu), and the sampler never takes renderMu, which is held
+// through `nginx -t`.
 
 import (
 	"context"
@@ -1068,7 +1069,7 @@ func (s *sampler) answer(snap *steerSnapshot, key string, now time.Time) SteerAn
 // SteeringStatus is /healthz's steering object, from the last tick's snapshot
 // and the readers: {"enabled":false} when steering is off. Reading it stamps
 // nothing, and it takes readsMu only — never n.mu — so a caller holding n.mu
-// (E7.4's report) may call it.
+// may call it.
 func (n *Node) SteeringStatus() SteeringStatus {
 	if n.steer == nil {
 		return SteeringStatus{}

@@ -430,6 +430,10 @@ type EdgeReport struct {
 	// went — after every zone's per-source detail and the certificates).
 	Zones          []EdgeReportZone `json:"zones,omitempty"`
 	ZonesTruncated int              `json:"zones_truncated,omitempty"`
+	// Steering is the node's steering claim (E7.4, edge_steer_wire.go): what it
+	// asks its own BGP speaker to do with each steered address. Never cut to
+	// fit the body limit, never read to decide anything.
+	Steering *EdgeReportSteering `json:"steering,omitempty"`
 }
 
 // The report's zone-level challenge mode, as the zones file (or the brain)
@@ -764,6 +768,12 @@ type EdgeNodesDoc struct {
 	// while nodes are configured — each a fleet-wide credential the operator
 	// should bind (edge-spec §9 risk 6). Absent when every agent is bound.
 	UnboundAgentTokens []string `json:"unbound_agent_tokens,omitempty"`
+	// SteerAdvice is the common-cause advice in force (E7.4), sorted by
+	// address, verdict and reason; empty after a brain start until every
+	// node has reported and 30 s have passed, or 2 minutes have.
+	SteerAdvice []EdgeSteerAdvice `json:"steer_advice,omitempty"`
+	// SteerUnreadAfterSeconds is the reading behind nodes[].steering.unread.
+	SteerUnreadAfterSeconds int `json:"steer_unread_after_seconds"`
 }
 
 // EdgeNodeStatus is one node in EdgeNodesDoc.
@@ -788,6 +798,10 @@ type EdgeNodeStatus struct {
 	// Report is the node's last self-report, VERBATIM and advisory.
 	Report     *EdgeReport `json:"report,omitempty"`
 	ReportedAt string      `json:"reported_at,omitempty"`
+	// Steering is the brain's reading of Report.Steering (E7.4): the requested
+	// column, the unread warning and the stale mark. Absent when the last
+	// report has none.
+	Steering *EdgeSteerStatus `json:"steering,omitempty"`
 }
 
 // handleEdgeNodes serves the edge-node inventory. Unscoped tokens only, as the

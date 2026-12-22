@@ -62,7 +62,7 @@ var (
 const (
 	// steerDefaultConsumer is the reader name -steer uses unless -consumer
 	// gives another: the speaker's healthcheck, by default.
-	steerDefaultConsumer = "kapkan-edge-steer"
+	steerDefaultConsumer = node.SteerConsumerCLI
 	// steerClientTimeout bounds every request to the daemon. A daemon that
 	// cannot answer its own loopback in a second is one -steer evaluates
 	// without.
@@ -1073,9 +1073,9 @@ type steerWaitTarget struct {
 	// seen.
 	live *node.SteerReader
 	// overruled is the newest qualifying live read -wait did not count:
-	// without -consumer, another named reader of the target was reading in
-	// dry mode beside it, and -wait cannot tell which of the two is the
-	// speaker.
+	// without the speaker's name, another named reader of the target was
+	// reading in dry mode beside it, and -wait cannot tell which of the two
+	// is the speaker.
 	overruled *node.SteerReader
 	// dry is the newest qualifying read, all of them dry, and drySeen when
 	// -wait first saw one.
@@ -1084,7 +1084,7 @@ type steerWaitTarget struct {
 }
 
 // steerQualifies reports whether r read this very episode of the awaited
-// verdict: a named reader (and -consumer's, when given) served the awaited
+// verdict: a named reader (the speaker's, when named) served the awaited
 // verdict with the target's current since. A read's time is never compared
 // with since: the snapshot that carries a new verdict is published up to 0.9
 // interval after its since, and a read in between was served the one before.
@@ -1095,13 +1095,13 @@ func steerQualifies(r node.SteerReader, consumer string, awaited steer.State, cu
 	return cur.Verdict == awaited && !cur.Since.IsZero() && r.Verdict == awaited && r.Since.Equal(cur.Since)
 }
 
-// observe folds one answered poll into the target. Without -consumer any
-// named reader may be the speaker, and a live read beside a reader reading
-// in dry mode right now — a monitor's -steer, which is never dry, beside a
-// speaker watching first — does not count: -wait cannot tell it from the
-// speaker's, and counting it would let `drain -wait && systemctl stop nginx`
-// go on while the speaker still announces. A dry name nobody has read under
-// for grace blocks nothing.
+// observe folds one answered poll into the target. Without the speaker's
+// name any named reader may be the speaker, and a live read beside a reader
+// reading in dry mode right now — a monitor's -steer, which is never dry,
+// beside a speaker watching first — does not count: -wait cannot tell it from
+// the speaker's, and counting it would let `drain -wait && systemctl stop
+// nginx` go on while the speaker still announces. A dry name nobody has read
+// under for grace blocks nothing.
 func (t *steerWaitTarget) observe(awaited steer.State, consumer string, now time.Time, grace time.Duration) {
 	if t.live != nil {
 		return
@@ -1150,8 +1150,9 @@ func (t *steerWaitTarget) decided(now time.Time, grace time.Duration) bool {
 
 // steerWait is -wait: it polls /healthz (which stamps nothing) until a
 // consumer has read the new verdict of every waited target, decided per
-// target: read live, read only in dry mode, or unread at the bound. Without
-// -consumer, a live read does not count while another named reader has read
+// target: read live, read only in dry mode, or unread at the bound. The
+// speaker's name is -consumer's, else edge.yaml's steering.consumer; without
+// one, a live read does not count while another named reader has read
 // the target in dry mode within grace, because -wait cannot tell which of the
 // two is the speaker: the target then ends dry if a reader in dry mode read
 // the new verdict, and unread if none did. 0 when every target has a live
@@ -1176,7 +1177,7 @@ func steerWait(ec *config.EdgeNodeConfig, keys []string, awaited steer.State, sf
 	cfg := ec.Steering.SteerConfig()
 	grace := cfg.StaleAfter()
 	interval := grace / steer.StaleIntervals
-	consumer := ""
+	consumer := ec.Steering.Consumer
 	if sf.consumerSet {
 		consumer = sf.consumer
 	}
@@ -1272,7 +1273,7 @@ func steerWait(ec *config.EdgeNodeConfig, keys []string, awaited steer.State, sf
 // one read live only beside a consumer reading dry counts as dry, or as
 // unread, and its line says why.
 func steerWaitOutcome(targets []*steerWaitTarget, awaited steer.State, consumer string, bound time.Duration, w lineWriter) int {
-	const pin = "without -consumer, -wait cannot tell your speaker from a monitor; name the speaker's consumer with -consumer NAME"
+	const pin = "without the speaker's name, -wait cannot tell your speaker from a monitor; name its consumer in steering.consumer or with -consumer NAME"
 	code := exitOK
 	for _, t := range targets {
 		switch {
@@ -1326,7 +1327,7 @@ func steerLastRead(readers []node.SteerReader, consumer string) string {
 }
 
 // steerIgnored names the reads -wait does not count by their name: unnamed
-// readers always, and with -consumer every other name.
+// readers always, and with the speaker's name every other name.
 func steerIgnored(readers []node.SteerReader, consumer string) string {
 	var unnamed, other []string
 	for _, r := range readers {

@@ -23,6 +23,11 @@ type Steering struct {
 	// VIPs are the steered addresses, unmapped and zone-less, in edge.yaml's
 	// order; empty means the node's implicit target (steer.NodeTarget).
 	VIPs []netip.Addr
+	// Consumer is edge.yaml's steering.consumer: the reader name the
+	// operator's speaker reads GET /steer under. The self-report counts that
+	// name's reads alone; empty counts SteerConsumerBird's
+	// (report_steering.go).
+	Consumer string
 	// Proc and Prober read the kernel and probe :443. Their zero values are
 	// the host's /proc and the production probe; tests replace them.
 	Proc   steer.Proc
@@ -120,11 +125,13 @@ type SteerReader struct {
 // Every list in it is bounded (64 targets, 8 readers each, 10 missing zones)
 // and every string too, yet the whole object is /healthz's, never a
 // report's: at those bounds, every target with its inputs and readers, it is
-// several times the 64 KiB the brain accepts in a report. E7.4 copies a
-// subset of it, field for field: enabled, drained, targets → vips (target →
-// address, verdict, reason, since, rejoin_at, hold_down.level → flaps),
-// consumed_at, and consumer's name and dry. Inputs, readers, first_entry,
-// at and interval_seconds stay on /healthz.
+// several times the 64 KiB the brain accepts in a report. The self-report
+// (report_steering.go) copies a named subset of it — enabled, drained, and
+// per target its address, verdict, reason, since, rejoin_at and hold-down
+// level — and counts only the reads of the speaker's name
+// (steering.consumer, kapkan-steer-bird when unset), never this object's
+// ConsumedAt and Consumer, which any reader moves. Inputs, the other
+// readers, first_entry, at and interval_seconds stay on /healthz.
 type SteeringStatus struct {
 	Enabled         bool             `json:"enabled"`
 	IntervalSeconds int              `json:"interval_seconds,omitempty"`

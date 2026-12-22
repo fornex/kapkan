@@ -131,6 +131,61 @@ func TestConsoleEdgeLeverContract(t *testing.T) {
 	}
 }
 
+// TestConsoleEdgeSteeringContract is the same contract for the steering
+// witness (E7.4): the Request filters view's Requested column and its advice
+// banners. A renamed key here does not fail loudly either — the cell renders a
+// dash, an unread verdict loses its warning, a lost node's claim stops being
+// muted, the banner never appears — so the names the console reads are
+// written down.
+func TestConsoleEdgeSteeringContract(t *testing.T) {
+	for _, tc := range []struct {
+		what   string
+		typ    any
+		fields []string
+	}{
+		{
+			"EdgeNodesDoc (api.js getEdgeNodes)",
+			EdgeNodesDoc{},
+			[]string{"steer_advice", "steer_unread_after_seconds"},
+		},
+		{
+			// the cell mutes a lost node's claim and dates it by its report
+			"EdgeNodeStatus (views2.js edgeNodeSteerCell)",
+			EdgeNodeStatus{},
+			[]string{"steering", "alive", "reported_at"},
+		},
+		{
+			"EdgeSteerStatus (views2.js edgeNodeSteerCell)",
+			EdgeSteerStatus{},
+			[]string{"enabled", "stale", "requested", "unread", "consumer", "consumed_at"},
+		},
+		{
+			"EdgeSteerRequest (views2.js edgeNodeSteerCell)",
+			EdgeSteerRequest{},
+			[]string{"address", "verdict", "reason", "since", "consumed_at"},
+		},
+		{
+			// "read by …" and the Watch-only badge beside it
+			"EdgeReportSteerConsumer (views2.js edgeNodeSteerCell)",
+			EdgeReportSteerConsumer{},
+			[]string{"name", "dry"},
+		},
+		{
+			"EdgeSteerAdvice (views2.js edgeSteerAdviceBanners)",
+			EdgeSteerAdvice{},
+			[]string{"address", "verdict", "reason", "nodes", "carrying"},
+		},
+	} {
+		have := jsonKeys(reflect.TypeOf(tc.typ))
+		for _, key := range tc.fields {
+			if !have[key] {
+				t.Errorf("%s: the console reads %q, which is not a json key of this struct any more — console/views2.js and console/api.js read it by name and would silently render nothing",
+					tc.what, key)
+			}
+		}
+	}
+}
+
 // jsonKeys is the set of json names a struct marshals, "-" and unnamed fields
 // aside.
 func jsonKeys(rt reflect.Type) map[string]bool {
