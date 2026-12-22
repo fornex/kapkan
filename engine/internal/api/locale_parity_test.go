@@ -210,6 +210,73 @@ func TestLocaleParityRegistered(t *testing.T) {
 // the confirm and its working state, the two notes it shows before the lever
 // is pulled, the three strings of the end-dialog, three success toasts and the
 // four refusals the route can answer (406 + 34 = 440).
+//
+// The duty light (the brand's DutyLight chip, which replaced the top bar's mode
+// badge) added 4: duty.{on,watch,live} for "On duty · watch-only" and
+// "· live", and duty.offline, the "no connection" badge shown in its place
+// when a poll fails (440 + 4 = 444).
+//
+// The console redesign's top bar (section pills instead of a sidebar) took 13
+// away — the sidebar's two section labels and its collapse button, the
+// counters strip's three unused labels, the duty light's three words and its
+// long title, the locale menu's two "soon" strings, and the never-read
+// live.updated — and added 18: the bar's label, the brand's "to the overview",
+// More (the phone's tab bar), the Bans and General tab names, the watch-only
+// chip's short label and hint, the clock's two titles, the reload button's
+// title, and Settings' language-and-theme card with its theme switch (eight)
+// (444 − 13 + 18 = 449).
+//
+// The redesigned Overview (overview.js) retired the old one's 14 strings — its
+// posture banner, stat cards, traffic strip and recent-attacks table — and its
+// three count plurals, and added 111 strings: the hero in both states with
+// its protection ring and attack plan, the chronicle, the inbound chart, the
+// four counts, the active-attacks list and the health card, plus five
+// action names in plain words (ov.act.*), what each step will do and is
+// doing (ov.plan.*, ov.now.*) — and eight plurals: the hero's title (by
+// address or by attack), the hosts and networks it watches, the other
+// groups' ladders, the traffic ratio, the BGP announcements and the hosts
+// with traffic (449 − 14 + 111 = 546; 13 − 3 + 8 = 18 plurals).
+//
+// Its diagram of how the protection is wired added 33 strings (ov.sch.*: the
+// nodes of the pipe, what each says about itself, the drop badges, the
+// control lines' labels and the legend) and six plurals: the attacked
+// addresses, networks and hosts on the pipe, those the attack still reaches,
+// those a blackhole leaves unreachable and those diverted to the packet
+// filters (546 + 33 = 579; 18 + 6 = 24 plurals).
+//
+// The Attacks screens (attacks.js) — the list with its filters and cards, the
+// table of the attacks that ended, and an attack's own page in place of the
+// side drawer — retired 62 strings: the old attack card's and the drawer's
+// ac.* labels and its detection-reason box, the old filters and recent-attacks
+// table, the posture's "mitigating", and the sources plural. They added 155
+// (at.*: the filters, a card, the ended table and how each attack ended, the
+// page's force chart, why it fired, what Kapkan did, the mitigation in place,
+// where the attack comes from, the sampled flows and the copied summary) and
+// four plurals: the attacks going on, those ended in the last day, the ended
+// count and the sampled flow records (579 − 62 + 155 = 672; 24 − 1 + 4 = 27).
+//
+// The Mitigation page (mitigation.js, one page in place of the bans and
+// packet-filter tabs) and the Hosts page (hosts.js) retired 52 strings: the
+// old bans tables, manual form and their tab, the old host rows, the packet
+// filters' table, and three hosts strings nothing read any more. They added
+// 105: a refusal for another tenant's address, what is in effect now and how
+// it is announced, the manual mitigation and the plan it confirms, the packet
+// filters as a card, the withdrawn and refused bans (mi.*), and the hosts
+// table with its chart, its normal, its state and the per-protocol breakdown
+// (hs.*) — and four plurals: the further rules of a ban, the attacked
+// addresses nothing protects yet, the addresses diverted to a packet filter
+// and the hosts watched (672 − 52 + 105 = 725; 27 + 4 = 31).
+//
+// The review of the redesign added 12 more: the connection coming back (said
+// to a screen reader), how to leave watch-only (Settings), a manual
+// mitigation that only extends one in effect, why a host has no normal (its
+// group keeps one in total; outgoing not watched), two ways an attack's ban
+// ended (whitelisted, every packet filter lost), a protection that exists
+// only on paper, XDP that only watches, the outgoing attacks on the diagram,
+// and two reasons for a fallback (725 + 12 = 737). Its control round added
+// four: a live attack whose ban was lifted, which Kapkan does not mitigate
+// again while it lasts, and how XDP rules read while the kernel only
+// watches — the note, a rule's count and the total (737 + 4 = 741).
 func TestLocaleParityParserSelfCheck(t *testing.T) {
 	en := loadCatalogs(t)[baseLocale]
 	for _, tc := range []struct {
@@ -218,9 +285,9 @@ func TestLocaleParityParserSelfCheck(t *testing.T) {
 		want   int
 	}{
 		{"units", 0, 4},
-		{"plurals", 1, 13},
-		{"plurals", 0, 26},  // 13 keys × {one, other}: 5 + edgeNodesUp, edgeWatchOnlyNodes, edgeReportingNodes, edgeActiveOnNodes, edgeBitingNodes + edgeH3ReadyNodes, edgeH3StillServing (E5.5) + edgeUnboundTokens (E6.7)
-		{"strings", 0, 440}, // +23: nav.nodes, col.node, nd.*; +32: nav.edge, ed.* (E4.5); +12: ed.h3* (E5.5); +34: ed.tenant/placement + nav.edgenodes + en.* (E6.7 fleet); +36: ed.hist/srcs/ev/state (E6.7 history); +34: ed.lever.* (E6.8)
+		{"plurals", 1, 31},
+		{"plurals", 0, 62},  // 31 keys × {one, other}: recentAttacks + edgeNodesUp, edgeWatchOnlyNodes, edgeReportingNodes, edgeActiveOnNodes, edgeBitingNodes + edgeH3ReadyNodes, edgeH3StillServing (E5.5) + edgeUnboundTokens (E6.7) + fourteen ov* (the Overview and its diagram) + four at* (the Attacks screens) + three mi* and hsWatched (Mitigation and Hosts)
+		{"strings", 0, 741}, // +23: nav.nodes, col.node, nd.*; +32: nav.edge, ed.* (E4.5); +12: ed.h3* (E5.5); +34: ed.tenant/placement + nav.edgenodes + en.* (E6.7 fleet); +36: ed.hist/srcs/ev/state (E6.7 history); +34: ed.lever.* (E6.8); +4: duty.* (the duty light); −13 +18: the redesigned top bar, tabs and theme; −14 +111 +33: the redesigned Overview and its diagram; −62 +155: the Attacks screens and an attack's page; −52 +105: the Mitigation and Hosts pages; +12 +4: the redesign's review
 		{"enums", 1, 9},
 		{"enums", 0, 59}, // +16: edgeEventKind (E6.7)
 		{"enumsShort", 1, 1},

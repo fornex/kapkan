@@ -19,8 +19,34 @@ security-relevant.
 
 ## [Unreleased]
 
+### Config changes
+
+- **Added** `notify.mattermost` (`webhook_url`, optional `channel`, `username`, `footer`): a native
+  Mattermost channel. No migration: existing configs are unaffected, and a Slack channel pointed at
+  a Mattermost webhook keeps working as before.
+- **Added** `steering` in `edge.yaml` (`enabled`, `interval_seconds`, `fail_after`, `fail_window`,
+  `recover_after`, `hold_down.min_seconds`, `hold_down.max_seconds`, `vips`): the edge node's
+  self-steering, off by default. No migration. Install the new binary before you add the block:
+  an older one refuses the unknown key.
+
+### Security
+
+- **notifications:** a failed delivery no longer writes the endpoint's full URL to the log. Go
+  quotes the request URL in transport errors, and for Slack the webhook path, for Telegram the
+  bot API path and for a generic webhook possibly its path or query hold a secret. The log now
+  names the scheme and host only. A rejected `notify.slack.webhook_url` no longer quotes the URL
+  either: that message also lands in the config-reload audit row.
+
 ### Added
 
+- **notifications:** native Mattermost cards (#16). Each attack start and end, and each update
+  notice, arrives as a message attachment instead of a plain-text paragraph. The sidebar is red
+  when an attack starts live, amber in dry-run or when the ban was rejected, and green when the
+  attack ends. Target, direction, attack type, protocol, trigger, rates, top sources, top
+  source AS and ports, and the ban sit in two columns, with the route below them. The footer names
+  the sender (`kapkan · <hostname>` by default, or `footer` for a site or sensor label) beside the
+  event time. Like Slack's, the webhook URL must be https (http only to loopback). The console and
+  `/api/v1/status` list the channel as `mattermost`.
 - **edge: self-steering, watch first.** With `steering.enabled: true` in `edge.yaml`, `kapkan
   edge` keeps a damped verdict on whether this box should carry each address in `steering.vips`
   (or the node itself), from its own kernel and a TLS probe of its own `:443` that sends no HTTP.
@@ -39,8 +65,40 @@ security-relevant.
   evaluation, and four metrics arrive (`kapkan_edge_steer_verdict`,
   `kapkan_edge_steer_transitions_total`, `kapkan_edge_steer_probe_total`,
   `kapkan_edge_steer_reads_total`). Off by default; it needs `status_listen` and refuses
-  `omit_catch_all`. Install the new binary before you add `steering:` to `edge.yaml`: an older
-  one refuses the unknown key.
+  `omit_catch_all`.
+
+## [1.10.0] - 2026-12-15
+
+### Added
+
+- **console:** the console is redesigned. A top bar of sections carries the duty light — calm,
+  under attack, or no connection — and, in watch-only, a chip that opens Settings, where the mode
+  says how to leave it; Night and Paper themes, set in IBM Plex. The **Overview** says what is
+  happening in plain words: the attack going on or the calm before it, how the attacked addresses
+  are protected, what Kapkan did and when, the inbound traffic against its usual level, the
+  system's health, and a diagram of how the protection is wired. **Attacks** shows the attacks
+  going on as cards and the ended ones in a table, with filters, and every attack has a page of
+  its own in place of the drawer: its force against the threshold, why it was flagged, what
+  Kapkan did rung by rung, how it is mitigated, where it comes from and the flows sampled.
+  **Mitigation** is one page for what is in effect, a manual mitigation, the packet filters and
+  what was withdrawn or refused; **Hosts** sets each host against its learned normal, with the
+  last fifteen minutes of its own traffic. A view that opens takes keyboard focus, a list that
+  re-sorts on a poll keeps it, and a lost or restored connection or a change of mode is said to
+  a screen reader once. The API does not change.
+
+## [1.9.1] - 2026-12-14
+
+### Security
+
+- **Built with Go 1.26.12**, which fixes five reachable standard-library advisories (`net/http`
+  GO-2026-7051, -7049, -7037; `net/http/httputil` -7052; `mime/multipart` -7039) — and
+  `golang.org/x/net` 0.61.0 → 0.64.0 (an indirect dependency, through gobgp's gRPC server), which
+  carries the `x/net/http2` and IDNA side of two of them, with the `golang.org/x/crypto`, `sys` and
+  `text` releases it requires. No code change; the toolchain floor in `engine/go.mod` moves from
+  1.26.11 to 1.26.12. The govulncheck gate caught them on the first CI run after their
+  publication. With them fixed it reports no reachable advisory, and GO-2026-4736 (gobgp
+  NEXT_HOP), accepted in 1.9.0, leaves the gate's allowlist: the Go vulnerability database now
+  records gobgp v4.4.0 as its fix, and the engine builds against v4.10.0.
 
 ### Fixed
 
@@ -61,6 +119,24 @@ security-relevant.
   could in 1.8.0 and 1.9.0 for up to `controller.report_interval_seconds` after a start. It reads
   `terminator.pid_file` once before the status listener starts and then every second on a tick of
   its own, so a self-report stuck on an unreachable brain no longer delays a dead nginx's `503`.
+- **detection:** a host with a learned baseline is no longer declared under attack the moment its
+  warm-up ends for traffic it has carried at the same rate all along. Its first measured rate
+  averaged the 5-second window that held its first traffic, the seconds before that traffic
+  counting as empty — a fifth of the real rate — and the baseline started there. With warm-up far
+  shorter than the half-life (600 s against 3600 s by default), the baseline was still about a
+  quarter of the real rate when warm-up ended, so the threshold, `factor` times it, sat below the
+  host's own traffic: about ten minutes after every restart, and after a host was first seen or
+  came back from going quiet, a host steady above the `floor` was flagged with
+  `reason.threshold_source: baseline`, and unless `dry_run` was on, the ban that followed put a
+  FlowSpec rule or a blackhole on legitimate traffic. `calculation: total` hostgroups learned their
+  sums the same way, and so did a direction whose traffic began after the other direction's. A
+  baseline now starts from the window after the one its first traffic arrived in, five seconds
+  after it is first seen, and `/api/v1/hosts` shows none until then; warm-up still counts from
+  first sight. If the traffic pauses before that baseline is learned (a direction that carried a
+  single flow and went quiet, a host whose first seconds were an attack), both the wait and warm-up
+  start again when it resumes, so a stale first sighting cannot put a level learned from the climb
+  in force at once. Baselines live only in memory, so the restart that installs the fix relearns
+  them.
 
 ## [1.9.0] - 2026-11-12
 

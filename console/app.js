@@ -3,26 +3,45 @@
    adapter: the synchronous getters read its cache, refreshed each 3s poll. */
 (function (w) {
   "use strict";
-  var K = w.K, I = w.I18N, h = K.h, API = w.API, V = w.Views;
+  var K = w.K, I = w.I18N, h = K.h, API = w.API, V = w.Views, Theme = w.KapkanTheme;
 
-  var NAV = [
-    { id: "overview", icon: "shield", key: "nav.overview", section: "monitor" },
-    { id: "attacks", icon: "alert", key: "nav.attacks", section: "monitor", count: "attacks" },
-    { id: "bans", icon: "ban", key: "nav.bans", section: "monitor", count: "bans" },
-    { id: "hosts", icon: "server", key: "nav.hosts", section: "monitor" },
-    /* shown only when /status reports nodes_total > 0 — most deployments have
-       no managed scrubbing nodes and must not carry a permanently-empty view */
-    { id: "nodes", icon: "divert", key: "nav.nodes", section: "monitor", whenNodes: true },
-    /* likewise gated on edge_nodes_total: the Edge view (E4.5) exists only
-       where edge nodes front zones */
-    { id: "edge", icon: "shield-check", key: "nav.edge", section: "monitor", whenEdge: true },
-    /* the fleet's own inventory beside its zones (E6.7): same gate */
-    { id: "edgenodes", icon: "globe", key: "nav.edgenodes", section: "monitor", whenEdge: true },
-    { id: "hostgroups", icon: "layers", key: "nav.hostgroups", section: "config" },
-    { id: "traffic", icon: "chart", key: "nav.traffic", section: "config" },
-    { id: "settings", icon: "settings", key: "nav.settings", section: "config" }
+  /* The console's sections: the pill bar in the top bar, Settings behind the
+     gear. A section with more than one view shows them as tabs in its head
+     (views.js viewHead asks V.section() for them). `views[0]` is where a
+     section opens the first time; after that it reopens on the tab the
+     operator left it on. */
+  var SECTIONS = [
+    { id: "overview", key: "nav.overview", icon: "grid", views: ["overview"] },
+    /* the attack page is Attacks' own: the section stays lit on it, but it is
+       a page you open, not a tab */
+    { id: "attacks", key: "nav.attacks", icon: "activity", views: ["attacks"], pages: ["attack"], count: "attacks" },
+    /* one page: what is in effect, the manual mitigation, the packet filters
+       and the history are all on it */
+    { id: "mitigation", key: "nav.bans", icon: "ban", views: ["bans"], count: "bans" },
+    { id: "hosts", key: "nav.hosts", icon: "server", views: ["hosts"] },
+    { id: "traffic", key: "nav.traffic", icon: "chart", views: ["traffic"] },
+    { id: "edge", key: "nav.edge", icon: "globe", views: ["edge", "edgenodes"] },
+    { id: "settings", key: "nav.settings", icon: "settings", views: ["settings", "hostgroups"], gear: true }
   ];
+  /* a view's tab label, where its section has tabs */
+  var TAB_KEY = { edge: "nav.edge", edgenodes: "nav.edgenodes", settings: "tab.settings", hostgroups: "nav.hostgroups" };
+  /* Views a deployment may not have: the edge zones and their request filters
+     only where edge nodes front zones (edge_nodes_total) — a deployment
+     without them must not carry a permanently-empty section. A section whose
+     views are all gated off leaves the bar. */
+  var VIEW_GATE = {
+    edge: function (s) { return s.edge_nodes_total > 0; },
+    edgenodes: function (s) { return s.edge_nodes_total > 0; }
+  };
+  /* the phone's tab bar holds four places; the rest are under More */
+  var PHONE_BAR = ["overview", "attacks", "mitigation"];
   var WINDOW = 60;
+  /* the Overview's inbound chart: fifteen minutes of 3s polls */
+  var OV_WINDOW = 300;
+  /* the Hosts table's chart: fifteen minutes in thirty-second buckets */
+  var HOST_BUCKET_MS = 30000, HOST_BUCKETS = 30;
+  /* the Hosts table shows this many rows, and this many more per click */
+  var HOST_PAGE = 50;
 
   /* The Edge view's tenant filter survives a reload of the page but not the
      browser session: it narrows what an operator is LOOKING at, and a filter
@@ -35,13 +54,36 @@
   var state = {
     view: "overview",
     role: "viewer", /* least privilege until /status reports the caller's role */
-    collapsed: false,
+    /* did the last poll reach the engine? Until one does, the top bar shows
+       "no connection" rather than a duty light for a mode it has not read. */
+    online: false,
+    /* when a poll last reached the engine (ms): the clock in the bar shows
+       this, not the moment the bar happened to be redrawn */
+    lastPollAt: 0,
+    /* the tab each section was left on */
+    lastTab: {},
+    moreOpen: false,
+    /* the Hosts table: direction, the unit it is ranked and drawn in, the
+       search, and how many rows it shows */
     hostDir: "incoming",
-    filters: { scope: "", dir: "", type: "", group: "", q: "" },
+    hostMetric: "pps",
+    hostQ: "",
+    hostShown: HOST_PAGE,
+    filters: { scope: "", dir: "", type: "", group: "", prot: "", q: "" },
+    /* the attack page: which attack (K.atk.key), and the unit of its chart —
+       null is the attack's own metric, until the operator picks another */
+    attackKey: null,
+    atkMetric: null,
     expanded: new Set(),
-    drawer: { open: false, live: false, key: null, attack: null },
-    localeOpen: false,
-    buf: { aggIn: [], aggOut: [], aggInPps: [], aggOutPps: [], attacks: [], bans: [], hosts: [], inAttack: [], hostPps: {}, hostMbps: {} },
+    buf: { aggIn: [], aggOut: [], aggInPps: [], aggOutPps: [], attacks: [], bans: [], hosts: [], inAttack: [], hostPps: {}, hostMbps: {},
+      ovIn: [], ovInPps: [], ovT: [], ovHot: [],
+      /* per attack: fifteen minutes of timestamped samples of its own rates,
+         for the Attacks cards and the attack page (see trackAttacks) */
+      atk: {},
+      /* per host: fifteen minutes of its traffic in buckets (see trackHosts) */
+      hostHist: {}, hostBucketMs: HOST_BUCKET_MS, hostBuckets: HOST_BUCKETS },
+    /* the Overview chart's unit: "bps" or "pps" */
+    ovUnit: "bps",
     traffic: { key: null, available: false, points: [], loading: false, fetchedAt: 0 },
     /* scrubbing nodes — fetched on demand with a freshness guard, NOT in the
        3s poll: liveness moves at stale_after (15s) pace and the endpoint walks
@@ -89,22 +131,99 @@
   var EDGE_EVENTS_SECONDS = 86400;
 
   /* ---------- buffers ---------- */
-  function pushBuf() {
+  /* `at` is the poll's time. The boot-time prefill passes none: it repeats the
+     first answer so the sparklines start full, and the Overview's traffic
+     chart, which draws real time, must not take those copies for history. */
+  function pushBuf(at) {
     var s = API.getStatus(), agg = API.aggregate(), hostsData = API.getHosts().hosts;
     var b = state.buf;
     push(b.aggIn, agg.in_mbps); push(b.aggOut, agg.out_mbps);
     push(b.aggInPps, agg.in_pps); push(b.aggOutPps, agg.out_pps);
     push(b.attacks, s.active_attacks); push(b.bans, s.active_bans);
     push(b.hosts, hostsData.length); push(b.inAttack, s.active_attacks > 0);
+    if (at) {
+      pushOv(b.ovIn, agg.in_mbps); pushOv(b.ovInPps, agg.in_pps);
+      pushOv(b.ovT, at); pushOv(b.ovHot, s.active_attacks > 0);
+    }
     hostsData.forEach(function (host) {
       if (!b.hostPps[host.target]) b.hostPps[host.target] = [];
       push(b.hostPps[host.target], host.rates.pps);
       if (!b.hostMbps[host.target]) b.hostMbps[host.target] = [];
       push(b.hostMbps[host.target], host.rates.mbps);
     });
+    if (at) { trackAttacks(at); trackHosts(at, hostsData); }
+  }
+  /* Per host, fifteen minutes of its own traffic in thirty-second buckets,
+     both directions and the three totals: what the Hosts table draws and
+     ranks by. A bucket is the mean of the polls that fell in it and says
+     whether the host was attacked, per direction, in any of them; a gap in
+     the polls is a missing bucket, not a zero. A host absent from the
+     snapshots for the whole window is forgotten. */
+  function trackHosts(at, hostsData) {
+    var hist = state.buf.hostHist, slot = Math.floor(at / HOST_BUCKET_MS), hot = {};
+    /* the newest bucket is the last poll's, so the chart's right edge does
+       not step a slot ahead of the data between two polls */
+    state.buf.hostSlot = slot;
+    API.getAttacks().active.forEach(function (a) {
+      if (a.scope !== "group") hot[a.target + (a.direction === "outgoing" ? "|out" : "|in")] = true;
+    });
+    hostsData.forEach(function (x) {
+      var e = hist[x.target] || (hist[x.target] = { slot: slot, n: 0, sum: [0, 0, 0, 0, 0, 0], hotIn: false, hotOut: false, done: [] });
+      if (e.slot !== slot) { closeBucket(e); e.slot = slot; }
+      var r = x.rates || {}, o = x.out_rates || {};
+      e.sum[0] += r.pps || 0; e.sum[1] += r.mbps || 0; e.sum[2] += r.flows_per_sec || 0;
+      e.sum[3] += o.pps || 0; e.sum[4] += o.mbps || 0; e.sum[5] += o.flows_per_sec || 0;
+      e.n++;
+      if (hot[x.target + "|in"]) e.hotIn = true;
+      if (hot[x.target + "|out"]) e.hotOut = true;
+    });
+    Object.keys(hist).forEach(function (k) { if (slot - hist[k].slot >= HOST_BUCKETS) delete hist[k]; });
+  }
+  function closeBucket(e) {
+    if (e.n) e.done.push({ slot: e.slot, v: e.sum.map(function (s) { return s / e.n; }), hotIn: e.hotIn, hotOut: e.hotOut });
+    if (e.done.length > HOST_BUCKETS) e.done.shift();
+    e.n = 0; e.sum = [0, 0, 0, 0, 0, 0]; e.hotIn = false; e.hotOut = false;
+  }
+  /* Per attack (K.atk.key), fifteen minutes of timestamped samples of its own
+     rates: what the Attacks cards and the attack page draw. The engine re-reads
+     a live attack's rates on every request, so these move with the attack. v
+     is the metric that fired; pps, mbps and fps are the totals. A buffer
+     starts when the attack is first seen, stops when it ends, and is dropped
+     once the attack has left the recent list. */
+  var ATK_WINDOW = 300;
+  var ATK_FIELDS = ["t", "v", "pps", "mbps", "fps"];
+  function trackAttacks(at) {
+    var b = state.buf, atks = API.getAttacks(), keep = {};
+    atks.active.concat(atks.recent).forEach(function (a) { keep[K.atk.key(a)] = true; });
+    Object.keys(b.atk).forEach(function (k) { if (!keep[k]) delete b.atk[k]; });
+    atks.active.forEach(function (a) {
+      var k = K.atk.key(a), buf = b.atk[k] || (b.atk[k] = seedAttack(a)), r = a.rates || {};
+      buf.t.push(at); buf.v.push(a.rate || 0); buf.pps.push(r.pps || 0); buf.mbps.push(r.mbps || 0); buf.fps.push(r.flows_per_sec || 0);
+      if (buf.t.length > ATK_WINDOW) ATK_FIELDS.forEach(function (f) { buf[f].shift(); });
+    });
+  }
+  /* An inbound attack on a host starts with the host's last minutes from the
+     per-host buffers, so its chart shows what came before it. They are paired
+     from the end with the Overview's poll times, which the boot prefill never
+     touches; the newest host sample is this poll's own and is left to the
+     attack. Only pps and mbps are kept per host, so a metric of its own (a
+     protocol's, flows) starts at the attack. */
+  function seedAttack(a) {
+    var buf = { t: [], v: [], pps: [], mbps: [], fps: [] };
+    if (a.scope === "group" || a.direction === "outgoing") return buf;
+    var b = state.buf, pp = b.hostPps[a.target] || [], mb = b.hostMbps[a.target] || [], times = b.ovT;
+    var n = Math.min(pp.length, mb.length, times.length) - 1;
+    for (var i = 0; i < n; i++) {
+      var p = pp[pp.length - 1 - n + i], m = mb[mb.length - 1 - n + i];
+      buf.t.push(times[times.length - 1 - n + i]);
+      buf.pps.push(p); buf.mbps.push(m); buf.fps.push(null);
+      buf.v.push(a.metric === "pps" ? p : a.metric === "mbps" ? m : null);
+    }
+    return buf;
   }
   function push(arr, v) { arr.push(v); if (arr.length > WINDOW) arr.shift(); }
-  function prefill() { for (var i = 0; i < 24; i++) pushBuf(); }
+  function pushOv(arr, v) { arr.push(v); if (arr.length > OV_WINDOW) arr.shift(); }
+  function prefill() { for (var i = 0; i < 24; i++) pushBuf(null); }
 
   /* ---------- posture ---------- */
   function derivePosture(attacks) {
@@ -119,133 +238,210 @@
         bans = API.getBans(), groups = API.getHostgroups(), networks = API.getNetworks(), agg = API.aggregate();
     return {
       status: status, attacks: attacks, hosts: hosts, bans: bans, groups: groups, networks: networks,
-      agg: agg, buf: state.buf, posture: derivePosture(attacks), dryRun: status.dry_run, role: state.role,
+      agg: agg, buf: state.buf, posture: derivePosture(attacks), dryRun: status.dry_run, role: state.role, online: state.online,
       state: state, actions: actions
     };
   }
 
-  /* ---------- mobile nav drawer ----------
-     Below 900px the sidebar is an off-canvas drawer (see components.css). The
-     hamburger toggles it there; on desktop the same button still collapses the
-     rail. */
-  function isNavMobile() { return !!(w.matchMedia && w.matchMedia("(max-width: 900px)").matches); }
-  function setNavOpen(open) { document.getElementById("app").classList.toggle("is-nav-open", open); }
+  /* ---------- sections ---------- */
+  function sectionOf(view) {
+    for (var i = 0; i < SECTIONS.length; i++) {
+      var sec = SECTIONS[i];
+      if (sec.views.indexOf(view) >= 0 || (sec.pages && sec.pages.indexOf(view) >= 0)) return sec;
+    }
+    return SECTIONS[0];
+  }
+  function sectionById(id) {
+    for (var i = 0; i < SECTIONS.length; i++) if (SECTIONS[i].id === id) return SECTIONS[i];
+    return SECTIONS[0];
+  }
+  /* A gated view shows once /status says the deployment has it — and is never
+     hidden out from under the operator who is LOOKING at it. Before the first
+     /status answer the status is empty and gated views stay hidden, so a
+     zero-node deployment never sees them flash. */
+  function viewShown(view, status) {
+    var gate = VIEW_GATE[view];
+    return !gate || state.view === view || !!(status && gate(status));
+  }
+  function sectionViews(sec, status) {
+    return sec.views.filter(function (v) { return viewShown(v, status); });
+  }
+  /* the operator's choice of language and theme live in Settings; the bar
+     keeps only a quick night/paper switch */
+  function themeLabel() { return I.t(Theme.effective() === "paper" ? "theme.toNight" : "theme.toPaper"); }
+
+  /* The head of a sectioned view: the section's name, and its tabs while it
+     has more than one view to show. views.js viewHead calls this through
+     V.section; null leaves the view's own title alone. Each view renders its
+     own copy, so arrow-key focus lands on the copy in the new view. */
+  function sectionHead() {
+    var sec = sectionOf(state.view), status = API.getStatus();
+    var shown = sectionViews(sec, status);
+    if (shown.length < 2) return null;
+    var tabs = h("div", { class: "seg seg--tabs", attrs: { role: "tablist", "aria-label": I.t(sec.key) } }, shown.map(function (v, i) {
+      var on = v === state.view;
+      return h("button", {
+        class: "seg__btn" + (on ? " is-on" : ""),
+        attrs: { type: "button", role: "tab", "aria-selected": String(on), "aria-controls": "view-" + v, tabindex: on ? "0" : "-1" },
+        dataset: { view: v },
+        text: I.t(TAB_KEY[v]),
+        onclick: function () { actions.setView(v); },
+        onkeydown: function (e) {
+          var step = e.key === "ArrowRight" ? 1 : e.key === "ArrowLeft" ? -1 : 0;
+          if (!step) return;
+          e.preventDefault();
+          var next = shown[(i + step + shown.length) % shown.length];
+          actions.setView(next);
+          var t = document.querySelector('#view-' + next + ' [role="tab"][data-view="' + next + '"]');
+          if (t) t.focus();
+        }
+      });
+    }));
+    return { title: I.t(sec.key), tabs: tabs };
+  }
+  V.section = sectionHead;
 
   /* ---------- shell (built once / on locale change) ---------- */
   function buildShell() {
+    var brand = document.getElementById("brand");
     K.clear(document.getElementById("brandMark")).appendChild(w.icon("brandmark"));
+    K.clear(document.getElementById("brandName")).appendChild(w.icon("wordmark"));
+    brand.setAttribute("aria-label", I.t("nav.home"));
+    brand.onclick = function () { actions.setSection("overview"); };
 
-    /* nav */
+    /* the section pills; data-view is the view each opens first, so a
+       script driving the console can open a view by its id */
     var nav = K.clear(document.getElementById("nav"));
-    var sections = { monitor: I.t("nav.section.monitor"), config: I.t("nav.section.config") };
-    var lastSection = null;
-    NAV.forEach(function (item) {
-      if (item.section !== lastSection) { nav.appendChild(h("div", { class: "nav__label", text: sections[item.section] })); lastSection = item.section; }
-      var countEl = item.count ? h("span", { class: "nav__count", dataset: { count: item.count }, text: "0" }) : null;
-      var btn = h("button", { class: "nav__item" + (state.view === item.id ? " is-active" : ""), dataset: { view: item.id },
-        onclick: function () { actions.setView(item.id); } },
-        [w.icon(item.icon, "ico"), h("span", { class: "nav__item__txt", text: I.t(item.key) }), countEl]);
-      /* node-gated items start hidden so a zero-node deployment never sees
-         them flash before the first /status answer; renderShellDynamic
-         reveals them (CSSOM, not a style attribute — CSP style-src 'self') */
-      if ((item.whenNodes || item.whenEdge) && state.view !== item.id) btn.style.display = "none";
+    nav.setAttribute("aria-label", I.t("nav.label"));
+    SECTIONS.forEach(function (sec) {
+      if (sec.gear) return;
+      var countEl = sec.count ? h("span", { class: "nav__count", dataset: { count: sec.count }, attrs: { hidden: "" }, text: "0" }) : null;
+      var btn = h("button", { class: "nav__item", attrs: { type: "button" }, dataset: { view: sec.views[0], section: sec.id },
+        onclick: function () { actions.setSection(sec.id); } },
+        [h("span", { text: I.t(sec.key) }), countEl]);
+      if (!sectionViews(sec, API.getStatus()).length) btn.hidden = true;
       nav.appendChild(btn);
     });
 
-    /* role indicator slot (read-only; the real role comes from the API token) */
-    K.clear(document.getElementById("roleToggle"));
+    var tb = K.clear(document.getElementById("themeBtn"));
+    tb.appendChild(w.icon(Theme.effective() === "paper" ? "sun" : "moon"));
+    tb.setAttribute("aria-label", themeLabel()); tb.title = themeLabel();
+    tb.onclick = function () { actions.setTheme(Theme.effective() === "paper" ? "night" : "paper"); };
 
-    /* collapse / nav-drawer toggle */
-    var cb = K.clear(document.getElementById("collapseBtn")); cb.appendChild(w.icon("menu"));
-    cb.onclick = function () {
-      var app = document.getElementById("app");
-      if (isNavMobile()) {
-        app.classList.remove("is-collapsed"); /* drawer always shows full labels */
-        setNavOpen(!app.classList.contains("is-nav-open"));
-      } else {
-        state.collapsed = !state.collapsed;
-        app.classList.toggle("is-collapsed", state.collapsed);
-      }
-    };
-
-    /* live indicator label */
-    document.querySelector("#liveInd .live__txt").textContent = I.t("live.label");
-    document.getElementById("liveInd").classList.add("is-polling");
-
-    /* locale menu */
-    buildLocaleMenu();
-
-    /* no demo controls in production */
-    K.clear(document.getElementById("demoCtl"));
-
-    /* reload button (visibility set per-poll from role) */
+    /* operator-only (visibility set per poll from the role) */
     var rb = K.clear(document.getElementById("reloadBtn"));
-    rb.appendChild(w.icon("refresh")); rb.appendChild(h("span", { text: I.t("btn.reload") }));
+    rb.appendChild(w.icon("refresh"));
+    rb.setAttribute("aria-label", I.t("btn.reload")); rb.title = I.t("btn.reload.title");
     rb.onclick = function (e) { actions.reload(e.currentTarget); };
-    rb.style.display = "none";
+
+    var gb = K.clear(document.getElementById("gearBtn"));
+    gb.appendChild(w.icon("settings"));
+    gb.setAttribute("aria-label", I.t("nav.settings")); gb.title = I.t("nav.settings");
+    gb.onclick = function () { actions.setSection("settings"); };
+
+    buildTabbar();
+    markActive();
   }
 
-  function buildLocaleMenu() {
-    var menu = K.clear(document.getElementById("localeMenu"));
-    menu.className = "menu" + (state.localeOpen ? " is-open" : "");
-    var btn = h("button", { class: "icon-btn", attrs: { "aria-haspopup": "true", "aria-expanded": String(state.localeOpen), title: I.t("locale.title") },
-      onclick: function (e) { e.stopPropagation(); state.localeOpen = !state.localeOpen; buildLocaleMenu(); } },
-      [w.icon("globe")]);
-    var loaded = { en: 1, de: 1, ru: 1, fr: 1, es: 1 };
-    var items = I.available.map(function (l) {
-      var on = l.code === I.locale, isLoaded = loaded[l.code];
-      return h("button", { class: "menu__item" + (on ? " is-on" : ""), attrs: isLoaded ? {} : { disabled: "true", title: I.t("locale.soon.title") },
-        onclick: isLoaded ? function () { actions.setLocale(l.code); } : null }, [
-        h("span", { class: "menu__flag", text: l.flag }),
-        h("span", { text: l.label }),
-        isLoaded ? null : K.badge("badge--muted", I.t("locale.soon")),
-        w.icon("check-sm", "check")
-      ]);
+  /* The phone's bar (below 900px): Overview, Attacks, Mitigation, and More for
+     the rest, opened as a sheet above it. */
+  function buildTabbar() {
+    var bar = K.clear(document.getElementById("tabbar"));
+    bar.setAttribute("aria-label", I.t("nav.label"));
+    state.moreOpen = false;
+    function item(icon, label, extra) {
+      var kids = [w.icon(icon)];
+      if (extra) kids.push(extra);
+      return [h("span", { class: "tabbar__icon" }, kids), h("span", { text: label })];
+    }
+    PHONE_BAR.forEach(function (id) {
+      var sec = sectionById(id);
+      var count = sec.count === "attacks" ? h("span", { class: "tabbar__count", attrs: { hidden: "" }, text: "0" }) : null;
+      bar.appendChild(h("button", { class: "tabbar__item", attrs: { type: "button" }, dataset: { section: id },
+        onclick: function () { actions.setSection(id); } }, item(sec.icon, I.t(sec.key), count)));
     });
-    var pop = h("div", { class: "menu__pop" }, items);
-    menu.appendChild(btn); menu.appendChild(pop);
+    var moreItems = SECTIONS.filter(function (s) { return PHONE_BAR.indexOf(s.id) < 0; }).map(function (sec) {
+      var it = h("button", { class: "more-pop__item", attrs: { type: "button" }, dataset: { section: sec.id },
+        onclick: function () { actions.setSection(sec.id); } }, [w.icon(sec.icon), h("span", { text: I.t(sec.key) })]);
+      /* gated like the pills: before the first /status nothing gated shows */
+      if (!sectionViews(sec, API.getStatus()).length) it.hidden = true;
+      return it;
+    });
+    var pop = h("div", { class: "more-pop", id: "morePop", attrs: { hidden: "" } }, moreItems);
+    var more = h("button", { class: "tabbar__item", id: "moreBtn", attrs: { type: "button", "aria-haspopup": "true", "aria-expanded": "false", "aria-controls": "morePop" },
+      onclick: function (e) { e.stopPropagation(); setMore(!state.moreOpen); } }, item("more", I.t("nav.more")));
+    bar.appendChild(more);
+    bar.appendChild(pop);
+  }
+  function setMore(open) {
+    state.moreOpen = open;
+    var pop = document.getElementById("morePop"), btn = document.getElementById("moreBtn");
+    if (!pop || !btn) return;
+    pop.hidden = !open;
+    btn.setAttribute("aria-expanded", String(open));
   }
 
   /* ---------- dynamic topbar (every poll) ---------- */
   function renderShellDynamic(ctx) {
-    K.mount(document.getElementById("posturePill"), K.posturePill(ctx.posture));
-    K.mount(document.getElementById("modeBadge"), K.modeBadge(ctx.status.dry_run));
+    var s = ctx.status;
+    /* What is happening, then the mode. With no connection neither can be
+       claimed: "no connection" takes the posture's place and the watch-only
+       chip goes, since the mode it names has not been read. */
+    K.mount(document.getElementById("posturePill"), ctx.online
+      ? K.postureChip(ctx.posture, function () { actions.setSection("attacks"); })
+      : K.offlineChip());
+    /* the chip opens Settings on the tab that explains the mode, whichever
+       tab of Settings was open last */
+    K.mount(document.getElementById("modeBadge"), ctx.online && s.dry_run
+      ? K.watchChip(function () { actions.setView("settings"); document.getElementById("main").scrollTop = 0; })
+      : []);
 
-    var counters = K.clear(document.getElementById("counters"));
-    var defs = [
-      { key: "counter.attacks", val: ctx.status.active_attacks, hot: ctx.status.active_attacks > 0 },
-      { key: "counter.bans", val: ctx.status.active_bans, hot: ctx.status.active_bans > 0 },
-      { key: "counter.hosts", val: ctx.hosts.length },
-      { key: "counter.networks", val: ctx.networks.length }
-    ];
-    defs.forEach(function (d) {
-      counters.appendChild(h("div", { class: "counter" + (d.hot ? " is-hot" : "") }, [
-        h("span", { class: "counter__val", text: I.num(d.val) }), h("span", { class: "counter__lbl", text: I.t(d.key) })
-      ]));
-    });
+    /* A lost engine, its return and a change of mode are said aloud. The chips
+       that show them are redrawn on every poll, so they are not a live region
+       themselves; the first draw only records where things stand. */
+    var now = { online: !!ctx.online, dry: !!s.dry_run }, was = state.last.shell, said = [];
+    if (was) {
+      if (was.online !== now.online) said.push(I.t(now.online ? "live.back" : "duty.offline"));
+      if (now.online && was.dry !== now.dry) said.push(I.t("se.mode") + ": " + I.t(now.dry ? "mode.dryrun" : "mode.live"));
+      if (said.length) announce(said.join(". "));
+    }
+    state.last.shell = now;
 
-    /* nav counts */
-    document.querySelectorAll(".nav__count").forEach(function (el) {
-      var v = el.dataset.count === "attacks" ? ctx.status.active_attacks : ctx.status.active_bans;
+    /* the clock is the time of the last good poll; with no connection the dot
+       greys and the time stays where the data stopped */
+    var live = document.getElementById("liveInd");
+    live.classList.toggle("is-down", !ctx.online);
+    if (state.lastPollAt) document.getElementById("lastUpdated").textContent = I.time(new Date(state.lastPollAt));
+    var stamp = document.getElementById("lastUpdated").textContent;
+    live.querySelector(".live__txt").textContent = I.t(ctx.online ? "live.label" : "duty.offline");
+    live.title = I.t(ctx.online ? "live.title" : "live.title.down", { t: stamp });
+
+    /* section counts: attacks in the alarm tint, mitigations in neutral */
+    /* Mitigation counts the bans that mitigate: a ladder's alert rung holds a
+       ban with no method, which drops nothing (the Overview shows those as
+       unprotected) */
+    var mitigating = API.getBans().active.filter(function (b) { return b.method && b.method !== "none"; }).length;
+    var counts = { attacks: s.active_attacks || 0, bans: mitigating };
+    /* only the section counters: the Overview's cards use the same look */
+    document.querySelectorAll(".nav__count[data-count]").forEach(function (el) {
+      var v = counts[el.dataset.count];
       el.textContent = I.num(v);
-      el.classList.toggle("is-hot", v > 0);
-      el.style.display = v > 0 ? "" : "none";
+      el.classList.toggle("is-hot", el.dataset.count === "attacks" && v > 0);
+      el.hidden = !(v > 0);
+    });
+    document.querySelectorAll(".tabbar__count").forEach(function (el) {
+      el.textContent = I.num(counts.attacks);
+      el.hidden = !(counts.attacks > 0);
     });
 
-    /* node-gated nav items: hidden until /status reports managed nodes, but
-       never hidden out from under the operator who is LOOKING at the view */
-    NAV.forEach(function (item) {
-      if (!item.whenNodes && !item.whenEdge) return;
-      var have = item.whenNodes ? ctx.status.nodes_total > 0 : ctx.status.edge_nodes_total > 0;
-      var el = document.querySelector('.nav__item[data-view="' + item.id + '"]');
-      if (el) el.style.display = (have || state.view === item.id) ? "" : "none";
+    /* gated sections leave the bar (and the More sheet) while they have
+       nothing to show */
+    SECTIONS.forEach(function (sec) {
+      var shown = sectionViews(sec, s).length > 0;
+      document.querySelectorAll('[data-section="' + sec.id + '"]').forEach(function (el) { el.hidden = !shown; });
     });
 
-    document.getElementById("lastUpdated").textContent = I.time(new Date());
-
-    /* operator-only reload button */
-    var rb = document.getElementById("reloadBtn");
-    if (rb) rb.style.display = ctx.role === "operator" ? "" : "none";
+    document.getElementById("reloadBtn").hidden = ctx.role !== "operator";
   }
 
   /* ---------- update-available banner (opt-in update check) ---------- */
@@ -272,7 +468,7 @@
       children.push(h("a", { class: "btn btn--ghost btn--sm", href: s.latest_url, target: "_blank", rel: "noopener", text: I.t("update.view") }));
     }
     children.push(h("button", {
-      class: "icon-btn", "aria-label": I.t("update.dismiss"),
+      class: "icon-btn icon-btn--sm", "aria-label": I.t("update.dismiss"),
       onclick: function () {
         try { localStorage.setItem(UPD_DISMISS_KEY, s.latest_version); } catch (e) {}
         renderUpdateBanner(ctx);
@@ -284,48 +480,31 @@
   /* ---------- view render ---------- */
   function renderView(ctx) {
     ctx = ctx || buildCtx();
-    NAV.forEach(function (item) {
-      var el = document.querySelector('.nav__item[data-view="' + item.id + '"]');
-      if (el) el.classList.toggle("is-active", state.view === item.id);
-      var view = document.getElementById("view-" + item.id);
-      if (view) view.hidden = (state.view !== item.id);
-    });
+    markActive();
     var root = document.getElementById("view-" + state.view);
     var fn = V[state.view];
     if (fn) fn(root, ctx);
   }
-
-  /* ---------- drawer ---------- */
-  function openDrawer(a) {
-    state.drawer = { open: true, live: !!a.active, key: a.id || a.target, attack: a, returnFocus: document.activeElement };
-    renderDrawer();
-    document.getElementById("scrim").classList.add("is-open");
-    var d = document.getElementById("drawer");
-    d.classList.add("is-open"); d.removeAttribute("inert"); d.setAttribute("aria-hidden", "false");
-    var f = d.querySelector("button, [href], input, select, textarea, [tabindex]:not([tabindex='-1'])");
-    (f || d).focus();
-  }
-  function renderDrawer() {
-    if (!state.drawer.open) return;
-    var a = state.drawer.attack;
-    if (state.drawer.live) { var live = API.getAttacks().active[0]; if (live) { a = live; state.drawer.attack = a; } }
-    var d = document.getElementById("drawer");
-    K.mount(d, V.attackDetail(a, buildCtx()));
-    /* if a re-render removed the focused control (e.g. attack ended → Withdraw
-       button gone), keep focus inside the modal instead of dropping to <body> */
-    if (document.activeElement === document.body) {
-      var f = d.querySelector("button, [href], input, select, textarea, [tabindex]:not([tabindex='-1'])");
-      if (f) f.focus();
-    }
-  }
-  function closeDrawer() {
-    if (!state.drawer.open) return;
-    var rf = state.drawer.returnFocus;
-    state.drawer.open = false;
-    document.getElementById("scrim").classList.remove("is-open");
-    var d = document.getElementById("drawer");
-    d.classList.remove("is-open"); d.setAttribute("inert", ""); d.setAttribute("aria-hidden", "true");
-    if (rf && typeof rf.focus === "function") { try { rf.focus(); } catch (e) {} }
+  /* which view is shown, and which section control says so */
+  function markActive() {
+    var cur = sectionOf(state.view);
+    SECTIONS.forEach(function (sec) {
+      var on = sec === cur;
+      sec.views.concat(sec.pages || []).forEach(function (v) {
+        var view = document.getElementById("view-" + v);
+        if (view) view.hidden = (state.view !== v);
+      });
+      document.querySelectorAll('.nav__item[data-section="' + sec.id + '"], .tabbar__item[data-section="' + sec.id + '"], .more-pop__item[data-section="' + sec.id + '"]').forEach(function (el) {
+        el.classList.toggle("is-active", on);
+        if (on) el.setAttribute("aria-current", "page"); else el.removeAttribute("aria-current");
+      });
+    });
+    var gear = document.getElementById("gearBtn");
+    gear.classList.toggle("is-active", cur.gear === true);
+    if (cur.gear) gear.setAttribute("aria-current", "page"); else gear.removeAttribute("aria-current");
+    /* More lights up for whichever section it holds */
+    var more = document.getElementById("moreBtn");
+    if (more) more.classList.toggle("is-active", PHONE_BAR.indexOf(cur.id) < 0);
   }
 
   /* ---------- live region ---------- */
@@ -342,11 +521,61 @@
   }
 
   /* ---------- actions ---------- */
+  /* Focus for a view that has just been opened: its chosen tab, else its
+     heading (every view's h1 takes focus from script, not from Tab). */
+  function focusView(v) {
+    var root = document.getElementById("view-" + v);
+    var t = root && (root.querySelector('[role="tab"][aria-selected="true"]') || root.querySelector("h1"));
+    if (t) t.focus({ preventScroll: true });
+  }
   var actions = {
-    setView: function (v) { state.view = v; setNavOpen(false); renderView(); },
-    setLocale: function (loc) { I.set(loc); state.localeOpen = false; buildShell(); renderShellDynamic(buildCtx()); renderView(); if (state.drawer.open) renderDrawer(); },
+    setView: function (v) {
+      var had = document.activeElement;
+      state.view = v;
+      state.lastTab[sectionOf(v).id] = v;
+      setMore(false);
+      renderView();
+      /* The control just used may have gone with the old view (a tab, a
+         card's button) or with the More sheet; focus then moves into the new
+         view instead of falling back to the start of the page. */
+      if (had && had !== document.body && (!had.isConnected || had.closest("[hidden]"))) focusView(v);
+    },
+    /* back from an attack's page: the list, with focus on that attack's card
+       when it is still there */
+    backToAttacks: function () {
+      var key = state.attackKey;
+      actions.setView("attacks");
+      var cards = document.querySelectorAll("#view-attacks [data-akey]");
+      for (var i = 0; i < cards.length; i++) {
+        if (cards[i].getAttribute("data-akey") !== key) continue;
+        var t = cards[i].querySelector('[data-act="open"]');
+        if (t) t.focus();
+        break;
+      }
+    },
+    /* a section opens on the tab it was left on, if that tab is still there */
+    setSection: function (id) {
+      var sec = sectionById(id), shown = sectionViews(sec, API.getStatus());
+      var v = state.lastTab[id];
+      actions.setView(shown.indexOf(v) >= 0 ? v : (shown[0] || sec.views[0]));
+      document.getElementById("main").scrollTop = 0;
+    },
+    setLocale: function (loc) { I.set(loc); buildShell(); renderShellDynamic(buildCtx()); renderView(); },
+    setTheme: function (pref) { Theme.set(pref); },
     setFilter: function (k, v) { state.filters[k] = v; renderView(); },
+    resetFilters: function () { state.filters = { scope: "", dir: "", type: "", group: "", prot: "", q: "" }; renderView(); },
+    /* Attacks, opened on a filter: Mitigation's "not protected yet" line */
+    showAttacks: function (f) {
+      state.filters = { scope: "", dir: "", type: "", group: "", prot: "", q: "" };
+      for (var k in f) state.filters[k] = f[k];
+      actions.setSection("attacks");
+    },
     setHostDir: function (d) { state.hostDir = d; renderView(); },
+    setHostMetric: function (m) { state.hostMetric = m; renderView(); },
+    /* a new search starts from the first page again */
+    setHostQuery: function (q) { state.hostQ = q; state.hostShown = HOST_PAGE; renderView(); },
+    moreHosts: function () { state.hostShown += HOST_PAGE; renderView(); },
+    setOvUnit: function (u) { state.ovUnit = u; renderView(); },
     toggleHost: function (ip) { if (state.expanded.has(ip)) state.expanded.delete(ip); else state.expanded.add(ip); renderView(); },
     loadTraffic: function (key) {
       var t = state.traffic;
@@ -375,7 +604,7 @@
         n.loading = false; n.fetchedAt = Date.now();
         n.ok = r.ok; n.forbidden = !!r.forbidden;
         n.total = r.total; n.staleAfter = r.staleAfter; n.list = r.nodes;
-        if (state.view === "nodes") renderView();
+        if (state.view === "bans") renderView();
       });
     },
     /* edge zones status — the nodes' last windows merged; 10s freshness, the
@@ -532,27 +761,46 @@
       state.edgeTenant = "";
       try { sessionStorage.removeItem(TENANT_KEY); } catch (e) {}
     },
-    openDrawer: openDrawer, closeDrawer: closeDrawer,
-    withdraw: function (anchor, target) {
-      K.confirm(anchor, { title: I.t("ac.withdraw"), text: I.t("ac.withdraw.confirm", { t: target }), danger: true, confirmLabel: I.t("ac.withdraw"),
-        onConfirm: function () { API.unban(target).then(function (r) { K.toast(r.ok ? I.t("ac.withdraw.ok") : I.t("reject.label"), r.ok ? "ok" : "err"); if (state.drawer.live) closeDrawer(); poll(); }); } });
+    /* an attack opens on its own page; the key survives the attack ending */
+    openAttack: function (a) {
+      state.attackKey = K.atk.key(a);
+      state.atkMetric = null;
+      state.expanded.delete("atk:flows");
+      actions.setView("attack");
+      document.getElementById("main").scrollTop = 0;
     },
-    ban: function (ip) {
+    setAtkMetric: function (m) { state.atkMetric = m; renderView(); },
+    /* Withdraw what is in effect for an address. The confirm says what goes:
+       a BGP announcement, or the rules in this machine's kernel. `done` runs
+       once the engine has taken it. */
+    withdraw: function (anchor, target, method, done) {
+      K.confirm(anchor, { title: I.t("ac.withdraw"), text: I.t(method === "dataplane" ? "mi.withdraw.xdp" : "ac.withdraw.confirm", { t: target }), danger: true, confirmLabel: I.t("ac.withdraw"),
+        onConfirm: function () { API.unban(target).then(function (r) {
+          K.toast(r.ok ? I.t("ac.withdraw.ok") : I.t("reject.label"), r.ok ? "ok" : "err");
+          if (r.ok && done) done();
+          poll();
+        }); } });
+    },
+    /* A manual ban: the address's group ladder, from its first rung. The
+       mitigation page has already shown the plan and had it confirmed. */
+    ban: function (ip, done) {
+      /* a ban the address already has is only extended by the engine: the
+         toast says so, as the confirm did */
+      var held = null;
+      API.getBans().active.forEach(function (b) { if (b.target === ip) held = b; });
       API.ban(ip).then(function (res) {
-        if (res.ok) K.toast(I.t("bn.ban.ok", { t: ip }), "ok");
-        else K.toast(I.t("reject.label") + ": " + ({ whitelisted: I.t("reject.whitelisted"), outside_networks: I.t("reject.outside"), cap: I.t("reject.cap") }[res.reason] || res.reason), "err");
+        if (res.ok) {
+          K.toast(held ? I.t("mi.man.extended", { t: ip, m: K.atk.actName(held.method || "none") }) : I.t("mi.man.ok", { t: ip }), "ok");
+          if (done) done();
+        }
+        else K.toast(I.t("reject.label") + ": " + ({ whitelisted: I.t("reject.whitelisted"), outside_networks: I.t("reject.outside"), cap: I.t("reject.cap"), cross_tenant: I.t("reject.tenant") }[res.reason] || res.reason), "err");
         poll();
       });
-    },
-    unban: function (anchor, ip) {
-      if (anchor) { K.confirm(anchor, { title: I.t("bn.unban"), text: I.t("bn.unban.confirm", { t: ip }), confirmLabel: I.t("bn.unban"), onConfirm: function () { doUnban(ip); } }); }
-      else doUnban(ip);
     },
     reload: function (anchor) {
       K.confirm(anchor, { title: I.t("reload.confirm.title"), text: I.t("reload.confirm.text"), onConfirm: function () { API.reload().then(function (r) { K.toast(r.ok ? I.t("reload.ok") : I.t("reject.label"), r.ok ? "ok" : "err"); poll(); }); } });
     }
   };
-  function doUnban(ip) { API.unban(ip).then(function (r) { K.toast(r.ok ? I.t("bn.unban.ok", { t: ip }) : I.t("reject.label"), r.ok ? "ok" : "err"); poll(); }); }
 
   /* ---------- render + poll (3s) ---------- */
   /* Incremental reconcile (K.mount) keeps node identity, so the poll re-renders
@@ -564,12 +812,16 @@
     renderShellDynamic(ctx);
     renderUpdateBanner(ctx);
     renderView(ctx);
-    if (state.drawer.open) renderDrawer();
     announceRung(ctx);
   }
   function poll() {
-    return API.refresh().then(function () { pushBuf(); render(); })
-      .catch(function (e) { if (w.console) w.console.warn("poll failed", e); });
+    return API.refresh().then(function () {
+      state.online = true; state.lastPollAt = Date.now(); pushBuf(state.lastPollAt); render();
+    }, function (e) {
+      if (w.console) w.console.warn("poll failed", e);
+      state.online = false;
+      renderShellDynamic(buildCtx());   /* the duty light goes out; the views keep the last good data */
+    }).catch(function (e) { if (w.console) w.console.warn("render failed", e); });
   }
 
   /* ---------- ticker (1s) — countdowns + bars only ---------- */
@@ -578,29 +830,23 @@
     document.querySelectorAll("[data-cd-target]").forEach(function (el) {
       el.textContent = I.countdown((parseInt(el.dataset.cdTarget, 10) - now) / 1000);
     });
+    document.querySelectorAll("[data-since]").forEach(function (el) {
+      el.textContent = I.duration((now - parseInt(el.dataset.since, 10)) / 1000);
+    });
     document.querySelectorAll("[data-bar-start]").forEach(function (el) {
       var s = parseInt(el.dataset.barStart, 10), e = parseInt(el.dataset.barEnd, 10);
       el.style.width = Math.max(0, Math.min(100, (now - s) / (e - s) * 100)) + "%";
     });
   }
 
-  /* close menus on outside click / esc */
+  /* close the More sheet on an outside click / esc */
   document.addEventListener("click", function (e) {
-    if (state.localeOpen && !document.getElementById("localeMenu").contains(e.target)) { state.localeOpen = false; buildLocaleMenu(); }
+    if (state.moreOpen && !document.getElementById("tabbar").contains(e.target)) setMore(false);
   });
-  document.getElementById("scrim").addEventListener("click", closeDrawer);
-  document.getElementById("navScrim").addEventListener("click", function () { setNavOpen(false); });
   document.addEventListener("keydown", function (e) {
-    if (e.key === "Escape") { closeDrawer(); setNavOpen(false); K.closeConfirm(); if (state.localeOpen) { state.localeOpen = false; buildLocaleMenu(); } return; }
-    /* trap Tab within the open drawer (skip while a confirm popover is up) */
-    if (e.key === "Tab" && state.drawer.open && !document.getElementById("__confirm")) {
-      var d = document.getElementById("drawer");
-      var f = d.querySelectorAll("button, [href], input, select, textarea, [tabindex]:not([tabindex='-1'])");
-      if (!f.length) return;
-      var first = f[0], last = f[f.length - 1];
-      if (!d.contains(document.activeElement)) { e.preventDefault(); first.focus(); }
-      else if (e.shiftKey && document.activeElement === first) { e.preventDefault(); last.focus(); }
-      else if (!e.shiftKey && document.activeElement === last) { e.preventDefault(); first.focus(); }
+    if (e.key === "Escape") {
+      if (state.moreOpen) { setMore(false); var mb = document.getElementById("moreBtn"); if (mb) mb.focus(); }
+      K.closeConfirm(); return;
     }
   });
 
@@ -609,7 +855,11 @@
     I.init();
     API.init();
     buildShell();
-    API.refresh().then(function () { prefill(); }).catch(function () {}).then(function () {
+    /* a theme change (the bar's switch, Settings, or the OS while "as the
+       system" is chosen) re-labels the switch and redraws the view, so the
+       Settings choice it shows stays true */
+    Theme.onChange(function () { buildShell(); renderShellDynamic(buildCtx()); renderView(); });
+    API.refresh().then(function () { state.online = true; state.lastPollAt = Date.now(); prefill(); pushBuf(state.lastPollAt); }).catch(function () {}).then(function () {
       render();
       setInterval(poll, API.POLL_MS);
       setInterval(tick, 1000);

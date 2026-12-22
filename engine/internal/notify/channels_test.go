@@ -917,15 +917,26 @@ func TestDataplaneMethodReachesEveryChannel(t *testing.T) {
 	// Every rendered channel must name the in-kernel rules rather than dropping
 	// the route on the floor.
 	for name, text := range map[string]string{
-		"telegram": formatTelegram(p),
-		"slack":    formatSlack(p),
-		"email":    string(emailMessage(config.Email{From: "a@b.test", To: []string{"c@d.test"}}, p)),
+		"telegram":   formatTelegram(p),
+		"slack":      formatSlack(p),
+		"mattermost": mattermostJSON(t, p),
+		"email":      string(emailMessage(config.Email{From: "a@b.test", To: []string{"c@d.test"}}, p)),
 	} {
 		if !strings.Contains(text, "dataplane: dst 203.0.113.66/32") {
 			t.Errorf("%s message does not carry the data-plane route:\n%s", name, text)
 		}
 		t.Logf("%s: %s", name, firstLineContaining(text, "dataplane:"))
 	}
+}
+
+// mattermostJSON is the Mattermost webhook body for p, as sent.
+func mattermostJSON(t *testing.T, p Payload) string {
+	t.Helper()
+	b, err := json.Marshal(formatMattermost(config.Mattermost{}, p, "test"))
+	if err != nil {
+		t.Fatal(err)
+	}
+	return string(b)
 }
 
 func firstLineContaining(s, sub string) string {
