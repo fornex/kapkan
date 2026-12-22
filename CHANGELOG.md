@@ -24,6 +24,10 @@ security-relevant.
 - **Added** `notify.mattermost` (`webhook_url`, optional `channel`, `username`, `footer`): a native
   Mattermost channel. No migration: existing configs are unaffected, and a Slack channel pointed at
   a Mattermost webhook keeps working as before.
+- **Added** `steering` in `edge.yaml` (`enabled`, `interval_seconds`, `fail_after`, `fail_window`,
+  `recover_after`, `hold_down.min_seconds`, `hold_down.max_seconds`, `vips`): the edge node's
+  self-steering, off by default. No migration. Install the new binary before you add the block:
+  an older one refuses the unknown key.
 
 ### Security
 
@@ -43,6 +47,25 @@ security-relevant.
   the sender (`kapkan · <hostname>` by default, or `footer` for a site or sensor label) beside the
   event time. Like Slack's, the webhook URL must be https (http only to loopback). The console and
   `/api/v1/status` list the channel as `mattermost`.
+- **edge: self-steering, watch first.** With `steering.enabled: true` in `edge.yaml`, `kapkan
+  edge` keeps a damped verdict on whether this box should carry each address in `steering.vips`
+  (or the node itself), from its own kernel and a TLS probe of its own `:443` that sends no HTTP.
+  `GET /steer?vip=` on `status_listen` answers readers on this box `200` announce, `503`
+  withdraw or drain, and anything else (`425` unknown, no answer) means hold; `kapkan edge -steer
+  -vip A` answers with an exit code (`0` announce, `100` withdraw, `101` drain, any other holds)
+  and, when the daemon gives no verdict (`425` unknown, a server error, or no answer), answers
+  its own undamped evaluation of the same inputs instead, so right after a restart or an
+  undrain it can announce while `/steer` still holds. Only nothing listening on `:443`, the
+  address gone from the kernel, a non-TLS answer or a drain withdraws: nothing the brain sends
+  can. `kapkan edge -s drain|undrain|reset-holddown [-vip A] [-reason R] [-wait [-consumer NAME]]
+  [-force]` drains the node or one address without the daemon, and `-wait` returns once your
+  consumer has read the new verdict; a node without `state_dir/steering/state.json` starts drained
+  (`new_node`) until every zone answers with its certificate, and `-s undrain -force` brings up
+  the first node of a new address. `/healthz` gains a `steering` object, `-check` prints a live
+  evaluation, and four metrics arrive (`kapkan_edge_steer_verdict`,
+  `kapkan_edge_steer_transitions_total`, `kapkan_edge_steer_probe_total`,
+  `kapkan_edge_steer_reads_total`). Off by default; it needs `status_listen` and refuses
+  `omit_catch_all`.
 
 ## [1.10.0] - 2026-12-15
 
