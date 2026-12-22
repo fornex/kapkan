@@ -66,6 +66,19 @@ security-relevant.
   `kapkan_edge_steer_transitions_total`, `kapkan_edge_steer_probe_total`,
   `kapkan_edge_steer_reads_total`). Off by default; it needs `status_listen` and refuses
   `omit_catch_all`.
+- **edge: a steering consumer for bird2, watch first.** `kapkan-steer-bird`, a POSIX `sh` script, runs
+  under `kapkan-steer-bird.service` and reads `/etc/kapkan/steer.env` (`steer.example.env` annotates
+  it). Every period it reads `GET /steer` for each address in `STEER_MAP` as reader `kapkan-steer-bird`
+  and drives the bird protocol mapped to it: `200` runs `birdc enable`, `503` runs `birdc disable`, and
+  anything else, no answer included, changes nothing. A definite answer is applied again every period,
+  so a restarted or reconfigured bird gets its state back at the next one, and an answer that names
+  another address holds. When nothing listens on the box's `:443` three periods in a row (the loopback
+  probe refused and the kernel's TCP tables listing no `:443` listener), it disables every mapped
+  protocol whatever `kapkan edge` says. `DRY=1`, the default, runs no `birdc` and logs `would_announce`
+  and `would_withdraw`; `kapkan edge -s drain -wait -consumer kapkan-steer-bird` returns once it has
+  read the drain, and the disable follows in the same period. bird2 2.0.8 or later. Releases carry the
+  three files in `deploy/`; a package puts the script in `/usr/local/bin` and the other two in
+  `/usr/share/kapkan/`.
 
 ## [1.10.0] - 2026-12-15
 

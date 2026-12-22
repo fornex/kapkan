@@ -1,0 +1,53 @@
+[Unit]
+Description=Kapkan steering consumer for bird2 (drives this node's addresses from kapkan edge's verdict)
+Documentation=https://kapkan.io/docs/edge-anycast
+# After, never Wants= or Requires=: the consumer needs neither to run (no
+# answer from kapkan edge holds, and so does a bird that is down), and at
+# shutdown it stops before both, so it never acts while they go down.
+After=kapkan-edge.service bird.service
+# Never give up restarting: a consumer that is not running drives nothing,
+# and its safety (nothing listening on :443) stops with it.
+StartLimitIntervalSec=0
+
+[Service]
+Type=simple
+ExecStart=/usr/local/bin/kapkan-steer-bird
+# DRY (1 unless set to 0: watch only, no birdc), STEER_MAP (address=protocol
+# pairs), STATUS_LISTEN, INTERVAL, BIRD_SOCKET: see steer.example.env. The
+# script reads nothing else; edit the file, then restart this unit.
+EnvironmentFile=-/etc/kapkan/steer.env
+Restart=always
+RestartSec=2s
+# 78: steer.env is wrong, and the journal says how; fix it and restart. 203:
+# the script is gone (the package removed) or not executable.
+RestartPreventExitStatus=78 203
+# Each line starts with its syslog priority (<3> error to <6> info), which
+# journald reads.
+SyslogIdentifier=kapkan-steer-bird
+
+# Root, for birdc alone: bird's control socket (/run/bird/bird.ctl on Debian
+# and Ubuntu) is 0660 and owned by bird's user, and CAP_DAC_OVERRIDE is the one
+# capability kept.
+User=root
+CapabilityBoundingSet=CAP_DAC_OVERRIDE
+NoNewPrivileges=true
+ProtectSystem=strict
+ProtectHome=true
+PrivateTmp=true
+PrivateDevices=true
+ProtectControlGroups=true
+ProtectKernelModules=true
+ProtectKernelTunables=true
+# AF_UNIX: birdc. AF_INET, AF_INET6: kapkan edge's status listener and the
+# :443 probe, both on this box (never PrivateNetwork=: in a namespace of its
+# own nothing listens on :443, and the safety would withdraw every address).
+# No AF_NETLINK, as for kapkan-edge.service: the safety reads the listeners
+# from /proc/net/tcp and tcp6 (and never ProcSubset=pid, which hides them, so
+# the safety would hold forever).
+RestrictAddressFamilies=AF_UNIX AF_INET AF_INET6
+RestrictNamespaces=true
+LockPersonality=true
+MemoryDenyWriteExecute=true
+
+[Install]
+WantedBy=multi-user.target

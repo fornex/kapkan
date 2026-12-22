@@ -71,6 +71,15 @@ archives:
         dst: deploy/kapkan-edge.service
       - src: engine/deploy/edge.example.yaml
         dst: deploy/edge.example.yaml
+      # The steering consumer for bird2, its unit and its annotated environment
+      # file. Shipped, not installed, like the edge pair: it runs only on edge
+      # nodes whose bird2 announces the steered addresses.
+      - src: engine/deploy/kapkan-steer-bird
+        dst: deploy/kapkan-steer-bird
+      - src: engine/deploy/kapkan-steer-bird.service
+        dst: deploy/kapkan-steer-bird.service
+      - src: engine/deploy/steer.example.env
+        dst: deploy/steer.example.env
       - src: engine/deploy/dataplane-operations.md
         dst: deploy/dataplane-operations.md
       - src: engine/deploy/config.example.yaml
@@ -126,6 +135,19 @@ nfpms:
         file_info: { mode: 0644 }
       - src: engine/deploy/edge.example.yaml
         dst: /usr/share/kapkan/edge.example.yaml
+        file_info: { mode: 0644 }
+      # The steering consumer: the script beside the binary, the path its unit
+      # runs and a tarball install's too (inert until the unit is installed);
+      # the unit and its annotated environment file go to /usr/share for the
+      # same reason as the edge unit.
+      - src: engine/deploy/kapkan-steer-bird
+        dst: /usr/local/bin/kapkan-steer-bird
+        file_info: { mode: 0755 }
+      - src: engine/deploy/kapkan-steer-bird.service
+        dst: /usr/share/kapkan/kapkan-steer-bird.service
+        file_info: { mode: 0644 }
+      - src: engine/deploy/steer.example.env
+        dst: /usr/share/kapkan/steer.example.env
         file_info: { mode: 0644 }
       - src: engine/deploy/dataplane-operations.md
         dst: /usr/share/doc/kapkan/dataplane-operations.md

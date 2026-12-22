@@ -1,0 +1,346 @@
+#!/bin/sh
+# kapkan-steer-bird drives bird2 from kapkan edge's steering verdict.
+#
+# Every period it reads kapkan edge's verdict for each address in STEER_MAP
+# (GET /steer on status_listen) and drives the bird protocol mapped to it:
+#
+#   200 announce            birdc enable PROTOCOL
+#   503 withdraw or drain   birdc disable PROTOCOL
+#   anything else           nothing: 425, 404, any other status, an answer
+#                           that is not kapkan edge's for that address, no
+#                           answer at all. It never withdraws because kapkan
+#                           edge cannot be asked.
+#
+# A definite answer is applied again every period, so a restarted or
+# reconfigured bird gets its state back at the next one; a hold never runs
+# birdc. At start it reads bird's state and changes nothing: declare each
+# protocol `disabled`, so a box that boots stays out until its first
+# definite announce. bird's `configure` (systemctl reload bird) puts such a
+# protocol back down as well, and during a hold it stays down.
+#
+# Its own safety, whatever kapkan edge says: when nothing listens on this
+# box's :443 three periods in a row (the loopback probe refused, and the
+# kernel's TCP tables listing no :443 listener), it disables every protocol
+# in STEER_MAP. A refusal while a listener is listed (a firewall's REJECT),
+# or a table that cannot be read, holds.
+#
+# kapkan edge records who read a verdict, and `kapkan edge -s drain -wait
+# -consumer kapkan-steer-bird` counts those reads. So an address is read as
+# kapkan-steer-bird only once kapkan edge has named it as STEER_MAP writes
+# it, and anonymously until then.
+#
+# Watch first: unless DRY=0 it runs no birdc at all and logs would_announce
+# and would_withdraw instead. Configuration: /etc/kapkan/steer.env (see
+# steer.example.env). Exit 78 is a configuration error.
+set -uf
+# Bytes, whatever the box's locale: every pattern below is ASCII, and a
+# collating locale can make [A-F] match a lowercase letter.
+LC_ALL=C
+export LC_ALL
+
+CONSUMER=kapkan-steer-bird
+NL='
+'
+# The line the kernel prints in /proc/net/tcp and tcp6 for a LISTEN socket
+# (state 0A) on local port 443 (01BB), whatever its address.
+LISTEN443='^ *[0-9]*: [0-9A-F]*:01BB [0-9A-F]*:[0-9A-F]* 0A '
+
+# log PRIORITY TEXT: one line, prefixed with its syslog priority for journald.
+log() { printf '<%s>%s\n' "$1" "$2"; }
+die() {
+	log 3 "config: $1"
+	exit 78
+}
+# clean TEXT: the last line of text from bird, grep or status_listen, fit for
+# a log field: no control characters, no double quotes, at most 160 bytes.
+clean() { printf '%s\n' "$1" | sed -n '$s/\\"/"/g;$p' | tr -d '\000-\037\177' | tr '"' "'" | cut -c1-160; }
+
+DRY=${DRY-1}
+dry=1
+[ "$DRY" = 0 ] && dry=0
+INTERVAL=${INTERVAL:-1}
+case $INTERVAL in [1-9] | 10) ;; *) die "INTERVAL=$INTERVAL: a whole number of seconds, 1 to 10" ;; esac
+STATUS_LISTEN=${STATUS_LISTEN:-127.0.0.1:9102}
+host=${STATUS_LISTEN%:*} port=${STATUS_LISTEN##*:}
+case $port in
+[1-9] | [1-9][0-9] | [1-9][0-9][0-9] | [1-9][0-9][0-9][0-9] | [1-9][0-9][0-9][0-9][0-9]) ;;
+*) die "STATUS_LISTEN=$STATUS_LISTEN: not host:port" ;;
+esac
+[ "$port" -le 65535 ] || die "STATUS_LISTEN=$STATUS_LISTEN: not host:port"
+case $host in
+'' | 0.0.0.0 | '[::]') host=127.0.0.1 ;;
+\[*\])
+	inner=${host#\[}
+	case ${inner%\]} in '' | *[!0-9A-Fa-f:.]*) die "STATUS_LISTEN=$STATUS_LISTEN: not host:port" ;; esac
+	;;
+*[!0-9A-Za-z.-]*) die "STATUS_LISTEN=$STATUS_LISTEN: not host:port" ;;
+esac
+base="http://$host:$port"
+BIRD_SOCKET=${BIRD_SOCKET-}
+case $BIRD_SOCKET in
+'') ;;
+*' '* | *'	'* | [!/]*) die "BIRD_SOCKET=$BIRD_SOCKET: an absolute path without blanks" ;;
+esac
+
+# Pair I drives protocol proto_I from address addr_I. Each distinct address
+# (or node) is key K, read once a round for the pairs in pairs_K.
+n=0 nk=0 kind='' protos='' map=''
+for pair in ${STEER_MAP-}; do
+	case $pair in *=*) ;; *) die "STEER_MAP: $pair is not ADDRESS=PROTOCOL" ;; esac
+	addr=${pair%=*} proto=${pair##*=}
+	case $addr in
+	node) is=node ;;
+	'' | *[!0-9A-Fa-f.:]*) die "STEER_MAP: $addr is neither an address nor node" ;;
+	*:*)
+		# kapkan edge answers for an address in its own spelling: an IPv6
+		# address in lowercase, without leading zeros or a dotted quad.
+		case $addr in
+		*[A-F.]* | 0[0-9a-f]* | *:0[0-9a-f]*) die "STEER_MAP: $addr is not written as kapkan edge names it (kapkan edge -check lists its targets)" ;;
+		esac
+		is=vip
+		;;
+	*[!0-9.]*) die "STEER_MAP: $addr is neither an address nor node" ;;
+	*.*) is=vip ;;
+	*) die "STEER_MAP: $addr is neither an address nor node" ;;
+	esac
+	case $proto in
+	'' | [!A-Za-z_]* | *[!A-Za-z0-9_]*) die "STEER_MAP: $proto is not a bird protocol name" ;;
+	[Aa][Ll][Ll]) die "STEER_MAP: $addr=$proto: all is bird's word for every protocol; map the one protocol that exports this address" ;;
+	esac
+	[ -n "$kind" ] || kind=$is
+	[ "$kind" = "$is" ] || die "STEER_MAP maps node beside addresses: kapkan edge answers for its steering.vips, or for the node when it lists none"
+	case " $protos " in *" $proto "*) die "STEER_MAP names protocol $proto twice" ;; esac
+	protos="$protos $proto"
+	n=$((n + 1))
+	[ "$n" -le 64 ] || die "STEER_MAP maps more than 64 pairs"
+	k=1
+	while [ "$k" -le "$nk" ]; do
+		eval "[ \"\$key_$k\" != \"\$addr\" ]" || break
+		k=$((k + 1))
+	done
+	[ "$k" -le "$nk" ] || eval "nk=$k key_$k=\$addr match_$k=0 pairs_$k="
+	eval "addr_$n=\$addr proto_$n=\$proto pairs_$k=\"\$pairs_$k $n\""
+	map="$map${map:+ }$addr=$proto"
+done
+[ "$n" -gt 0 ] || die "STEER_MAP is empty: map each steered address to its bird protocol in /etc/kapkan/steer.env"
+command -v curl >/dev/null 2>&1 || die "curl is not installed"
+if [ "$dry" = 0 ]; then
+	command -v birdc >/dev/null 2>&1 || die "birdc is not installed: install bird2, or set DRY=1"
+fi
+
+birdc_run() {
+	if [ -n "$BIRD_SOCKET" ]; then
+		birdc -s "$BIRD_SOCKET" "$@" </dev/null
+	else
+		birdc "$@" </dev/null
+	fi
+}
+
+log 6 "start dry=$dry interval=$INTERVAL status_listen=$host:$port bird_socket=${BIRD_SOCKET:-default} consumer=$CONSUMER map=\"$map\""
+
+# bird's state, read once and changed in nothing. Live only: DRY runs no birdc.
+if [ "$dry" = 0 ]; then
+	i=1
+	while [ "$i" -le "$n" ]; do
+		eval "addr=\$addr_$i proto=\$proto_$i"
+		out=$(birdc_run show protocols "$proto" 2>&1)
+		# The row whose Name is the protocol; State is its fourth column.
+		state=$(printf '%s\n' "$out" | while IFS=' ' read -r f1 _ _ f4 _; do
+			if [ "$f1" = "$proto" ] && [ -n "$f4" ]; then
+				printf '%s' "$f4"
+				break
+			fi
+		done)
+		if [ -n "$state" ]; then
+			log 6 "bird $addr protocol=$proto state=$state"
+		else
+			# A configuration error only when bird itself refuses the name: its
+			# greeting, then its answer. Anything else (bird not up yet, or
+			# going down) is a warning; the next definite answer applies.
+			case $out in
+			"BIRD "*" ready.$NL"*)
+				case ${out#*"$NL"} in
+				'syntax error'* | 'Protocol name required'* | "$proto is not a protocol"*)
+					die "bird has no protocol $proto (STEER_MAP $addr=$proto): $(clean "$out")"
+					;;
+				esac
+				;;
+			esac
+			log 4 "bird $addr protocol=$proto state=unknown reply=\"$(clean "$out")\""
+		fi
+		i=$((i + 1))
+	done
+fi
+
+# probe: the safety's one look a period at this box's :443. fire=1 from the
+# third period in a row with the loopback probe refused (curl exit 7) and the
+# kernel's TCP tables listing no :443 listener.
+refused=0 fire=0 safety=clear
+probe() {
+	now=clear
+	curl -q --noproxy '*' -sk -o /dev/null -m2 https://127.0.0.1/
+	if [ "$?" -eq 7 ]; then
+		# curl's 7 is any failed connect, and a firewall's REJECT refuses as a
+		# port nobody listens on does. The kernel's own tables tell them
+		# apart, read as kapkan edge reads them: tcp6 is absent only on a
+		# kernel without IPv6, and a table that cannot be read holds. Not ss,
+		# which exits 0 and lists nothing when it cannot read the sockets.
+		set -- /proc/net/tcp
+		[ ! -e /proc/net/tcp6 ] || set -- "$@" /proc/net/tcp6
+		err=$(grep -q "$LISTEN443" "$@" 2>&1)
+		case $? in
+		0) refused=0 now=refused_with_listener ;;
+		1)
+			refused=$((refused + 1))
+			[ "$refused" -lt 3 ] || now=fired
+			;;
+		*) refused=0 now="tables_unreadable reply=\"$(clean "$err")\"" ;;
+		esac
+	else
+		refused=0
+	fi
+	fire=0
+	[ "$refused" -lt 3 ] || fire=1
+	[ "$now" != "$safety" ] || return 0
+	safety=$now
+	case $now in
+	clear) log 6 "safety state=clear" ;;
+	fired) log 5 "safety state=fired probe=refused listener=none periods=3" ;;
+	*) log 4 "safety state=$now" ;;
+	esac
+}
+
+# ask K: kapkan edge's verdict for key K. Sets rc (curl's exit) and act:
+# enable, disable (with cause) or hold (with why and prio).
+ask() {
+	act=hold verdict='' reason='' why='' prio=4 key='' match=0
+	eval "key=\$key_$1 match=\$match_$1"
+	# A read carries the reader's name only once an answer has named this
+	# address as STEER_MAP writes it: a named read then held for its spelling
+	# would tell -wait and the brain that this consumer acted on it.
+	q=dry=1
+	[ "$match" = 0 ] || q="consumer=$CONSUMER&dry=$dry"
+	[ "$key" = node ] || q="vip=$key&$q"
+	resp=$(curl -q -g --noproxy '*' -s -m 2 --max-filesize 65536 --limit-rate 256K -w '\n%{http_code}' "$base/steer?$q" 2>/dev/null)
+	rc=$?
+	if [ "$rc" -ne 0 ]; then
+		why="no_answer curl=$rc"
+		return 0
+	fi
+	code=${resp##*"$NL"} body=${resp%%"$NL"*}
+	# kapkan edge's answer starts with target, verdict and reason, in that
+	# order; JSON escapes a quote, so no later text can pose as them.
+	fields=$(printf '%s\n' "$body" | sed -n 's/^{"target":"\([0-9A-Za-z.:_-]*\)","verdict":"\([a-z]*\)","reason":"\([^"\\[:cntrl:]]*\)"[,}].*$/\1|\2|\3/p')
+	if [ -n "$fields" ]; then
+		target=${fields%%|*} rest=${fields#*|}
+		verdict=${rest%%|*} reason=${rest#*|}
+		if [ "$target" != "$key" ]; then
+			eval "match_$1=0"
+			why="http=$code target=$target"
+			return 0
+		fi
+		eval "match_$1=1"
+		if [ "$code" = 200 ] && [ "$verdict" = announce ]; then
+			act=enable
+		elif [ "$code" = 503 ] && { [ "$verdict" = withdraw ] || [ "$verdict" = drain ]; }; then
+			act=disable cause="cause=kapkan verdict=$verdict reason=$reason"
+		elif [ "$code" = 425 ] && [ "$verdict" = unknown ]; then
+			why="http=425 verdict=unknown reason=$reason" prio=6
+		else
+			why="http=$code verdict=$verdict not_kapkan"
+		fi
+		return 0
+	fi
+	msg=$(printf '%s\n' "$body" | sed -n 's/^{"error":"\(.*\)"}$/\1/p')
+	if [ -n "$msg" ]; then
+		why="http=$code msg=\"$(clean "$msg")\""
+	else
+		why="http=$code not_kapkan"
+	fi
+}
+
+# apply enable|disable PROTOCOL. Sets bird to enabled, disabled,
+# already_enabled, already_disabled, or failed with brc and reply.
+apply() {
+	out=$(birdc_run "$1" "$2" 2>&1)
+	brc=$?
+	case "$NL$out$NL" in
+	*"$NL$2: ${1}d$NL"*) bird=${1}d ;;
+	*"$NL$2: already ${1}d$NL"*) bird=already_${1}d ;;
+	*) bird=failed reply=$(clean "$out") ;;
+	esac
+}
+
+# emit I PRIORITY SIG LINE: LINE, unless SIG is pair I's last.
+emit() {
+	last=''
+	eval "last=\${last_$1-}"
+	[ "$3" = "$last" ] || log "$2" "$4"
+	eval "last_$1=\$3"
+}
+
+# drive I: pair I's action this round, as act (and reason, cause, why, prio)
+# names it, applied and logged.
+drive() {
+	eval "addr=\$addr_$1 proto=\$proto_$1"
+	case $act in
+	enable) word=announce what="reason=$reason" ;;
+	disable) word=withdraw what=$cause ;;
+	*)
+		line="hold $addr protocol=$proto $why"
+		emit "$1" "$prio" "$line" "$line"
+		return 0
+		;;
+	esac
+	if [ "$dry" = 1 ]; then
+		line="would_$word $addr protocol=$proto $what"
+		emit "$1" 5 "$line" "$line"
+		return 0
+	fi
+	apply "$act" "$proto"
+	sig="$word $addr protocol=$proto $what"
+	case $bird in
+	enabled | disabled)
+		log 5 "$sig bird=$bird"
+		eval "last_$1=\$sig"
+		;;
+	already_*) emit "$1" 6 "$sig" "$sig bird=$bird" ;;
+	*)
+		line="error $addr protocol=$proto birdc=$act exit=$brc reply=\"$reply\""
+		emit "$1" 3 "$line" "$line"
+		;;
+	esac
+}
+
+while :; do
+	probe
+	if [ "$fire" = 1 ]; then
+		# The safety disables every protocol first. The reads below change
+		# nothing this round; they keep kapkan edge's record of its reader.
+		act=disable cause=cause=safety
+		i=1
+		while [ "$i" -le "$n" ]; do
+			drive "$i"
+			i=$((i + 1))
+		done
+	fi
+	k=1 silent='' pairs=''
+	while [ "$k" -le "$nk" ]; do
+		if [ -n "$silent" ]; then
+			# kapkan edge gave no answer earlier this round: the rest hold
+			# unasked, so a round waits out one timeout at most.
+			act=hold why=$silent prio=4
+		else
+			ask "$k"
+			[ "$rc" -eq 0 ] || silent=$why
+		fi
+		if [ "$fire" = 0 ]; then
+			eval "pairs=\$pairs_$k"
+			for i in $pairs; do
+				drive "$i"
+			done
+		fi
+		k=$((k + 1))
+	done
+	sleep "$INTERVAL"
+done
