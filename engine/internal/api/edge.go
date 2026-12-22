@@ -611,6 +611,10 @@ type edgeReportStore struct {
 type storedEdgeReport struct {
 	report EdgeReport
 	at     time.Time
+	// gap is how long after the node's previous report on this brain this
+	// one came: its cadence as the brain sees it, zero for its first. The
+	// steering witness ages a claim by it (edge_steer.go).
+	gap time.Duration
 }
 
 // put stores the node's report and returns the one it replaces (the history's
@@ -622,7 +626,11 @@ func (st *edgeReportStore) put(name string, r EdgeReport, at time.Time) (prev Ed
 		st.reports = make(map[string]storedEdgeReport)
 	}
 	old, had := st.reports[name]
-	st.reports[name] = storedEdgeReport{report: r, at: at}
+	var gap time.Duration
+	if had {
+		gap = at.Sub(old.at)
+	}
+	st.reports[name] = storedEdgeReport{report: r, at: at, gap: gap}
 	return old.report, had
 }
 
@@ -631,6 +639,14 @@ func (st *edgeReportStore) get(name string) (EdgeReport, time.Time, bool) {
 	defer st.mu.Unlock()
 	s, ok := st.reports[name]
 	return s.report, s.at, ok
+}
+
+// entry is the node's stored report with when it came and the gap before it.
+func (st *edgeReportStore) entry(name string) (storedEdgeReport, bool) {
+	st.mu.Lock()
+	defer st.mu.Unlock()
+	s, ok := st.reports[name]
+	return s, ok
 }
 
 // handleEdgeNodeReport stores an edge node's self-report. 404 for a node the
@@ -671,7 +687,11 @@ func (s *Server) handleEdgeNodeReport(w http.ResponseWriter, r *http.Request) {
 	if had {
 		base = &prev
 	}
-	s.edgeHist.observe(s.store.Get(), name, base, rep, now)
+	cfg := s.store.Get()
+	s.edgeHist.observe(cfg, name, base, rep, now)
+	// The steering witness (edge_steer.go): the common-cause advice over every
+	// node's latest claim. Map work, a log line, a non-blocking enqueue.
+	s.edgeSteerEvaluate(cfg, now)
 	w.WriteHeader(http.StatusNoContent)
 }
 
@@ -813,7 +833,9 @@ func (s *Server) handleEdgeNodes(w http.ResponseWriter, r *http.Request) {
 	}
 	cfg := s.store.Get()
 	staleAfter := edgeStaleAfter(cfg)
-	doc := EdgeNodesDoc{StaleAfterSeconds: int(staleAfter / time.Second), Nodes: []EdgeNodeStatus{}}
+	now := time.Now()
+	doc := EdgeNodesDoc{StaleAfterSeconds: int(staleAfter / time.Second), Nodes: []EdgeNodeStatus{},
+		SteerUnreadAfterSeconds: int(edgeSteerUnreadAfter / time.Second)}
 	// Named whenever there are nodes to bind to — scrubbing ones included, so a
 	// scrub-only fleet reads it here too, as the authentication guide promises.
 	doc.UnboundAgentTokens = cfg.UnboundAgentTokens()
@@ -844,13 +866,15 @@ func (s *Server) handleEdgeNodes(w http.ResponseWriter, r *http.Request) {
 			if !lastSeen.IsZero() {
 				ns.LastSeen = lastSeen.UTC().Format(time.RFC3339)
 			}
-			if rep, at, ok := s.edgeReports.get(n.Name); ok {
-				rr := rep
+			if e, ok := s.edgeReports.entry(n.Name); ok {
+				rr := e.report
 				ns.Report = &rr
-				ns.ReportedAt = at.UTC().Format(time.RFC3339)
+				ns.ReportedAt = e.at.UTC().Format(time.RFC3339)
+				ns.Steering = edgeSteerStatusOf(e.report.Steering, e.at, e.gap, now)
 			}
 			doc.Nodes = append(doc.Nodes, ns)
 		}
 	}
+	doc.SteerAdvice = s.edgeSteer.advice()
 	writeJSON(w, http.StatusOK, doc)
 }

@@ -140,6 +140,9 @@ type Server struct {
 	// edgeHist turns the nodes' reports and presence into edge history rows
 	// and events for storage (edge_history.go, E6.5).
 	edgeHist edgeHistory
+	// edgeSteer is the steering witness's common-cause advice (edge_steer.go,
+	// E7.4): what it raised, and since when it has judged.
+	edgeSteer edgeSteerWitness
 	// bindingState rate-limits the token↔node binding refusal log
 	// (node_binding.go).
 	bindingState

@@ -41,8 +41,10 @@ package api
 // Events come from the difference between a node's previous report on THIS
 // brain and the new one; the first report after a brain start sets the
 // baseline silently — no fleet-wide burst of cert_issued after a restart.
-// No tenant is written anywhere (D12): ownership is the zones file's at read
-// time. Rows are claims, like the reports they come from.
+// The steering witness (edge_steer.go) adds steer_changed to that
+// difference, and writes steer_advice itself. No tenant is written anywhere
+// (D12): ownership is the zones file's at read time. Rows are claims, like
+// the reports they come from.
 
 import (
 	"context"
@@ -447,6 +449,9 @@ func diffReports(cfg *config.Config, node string, prev, rep EdgeReport, now time
 	if t := truncation(rep); t != "" && truncation(prev) == "" {
 		ev("", EventReportTruncated, t)
 	}
+	// Steering (E7.4): steer_changed for the verdicts that changed — one per
+	// change, shared by the addresses that made it alike.
+	out = append(out, steerChanges(node, prev.Steering, rep.Steering, now)...)
 	return out
 }
 
@@ -500,6 +505,9 @@ func (s *Server) runEdgePresence(ctx context.Context) {
 // stamped when it was lost — lastSeen + stale_after — not when the tick
 // noticed it.
 func (s *Server) edgePresenceTick(cfg *config.Config, now time.Time) {
+	// The common-cause advice counts alive nodes only: a node lost on this
+	// tick stops counting on it (edge_steer.go).
+	defer s.edgeSteerEvaluate(cfg, now)
 	if cfg.Edge == nil {
 		return
 	}

@@ -28,6 +28,13 @@ security-relevant.
   `recover_after`, `hold_down.min_seconds`, `hold_down.max_seconds`, `vips`): the edge node's
   self-steering, off by default. No migration. Install the new binary before you add the block:
   an older one refuses the unknown key.
+- **Added** `steering.consumer` in `edge.yaml`: the name your speaker's consumer reads `GET /steer` under. The
+  node's report counts that reader's reads alone, and `kapkan edge -s drain|undrain -wait` waits for it when no
+  `-consumer` is given, so a monitor reading `/steer` under another name never passes for your speaker. Empty
+  (the default) is the shipped bird2 consumer, `kapkan-steer-bird`. A speaker driven through `kapkan edge -steer`
+  (ExaBGP, keepalived) sets it to the name it passes with `-consumer`, or to `kapkan-edge-steer` without one;
+  until it does, the brain's inventory shows its verdicts as never read. Install the new binary before you add
+  the key: an older one refuses it.
 
 ### Security
 
@@ -66,6 +73,16 @@ security-relevant.
   `kapkan_edge_steer_transitions_total`, `kapkan_edge_steer_probe_total`,
   `kapkan_edge_steer_reads_total`). Off by default; it needs `status_listen` and refuses
   `omit_catch_all`.
+- **edge: the brain witnesses steering and never acts on it.** A node's report now says what it asks its own BGP
+  speaker to do with each steered address, and when that speaker last read it; the block is never cut to fit.
+  `GET /api/v1/edge/nodes` shows it per node as `steering.requested` (what the node requests, never what a router
+  carries), lists in `steering.unread` each address its speaker had not read for 30 s, and marks `stale` a claim
+  the brain has not had fresh for a minute. New edge events: `steer_changed`, one per verdict change (one for the
+  addresses that changed alike in one report), and `steer_advice`, raised when at least two, and at least half,
+  of the alive nodes steering one address ask to take it out for one reason, and cleared a minute after that
+  stops. The advice is also in `steer_advice`, a warning in the brain's log and a banner in the console's Sites →
+  Request filters tab, beside a new Requested column. Advice only: nothing the brain sees moves a route, a ban, a
+  lever or the zone document.
 
 ## [1.10.0] - 2026-12-15
 
