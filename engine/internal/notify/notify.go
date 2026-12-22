@@ -1,6 +1,7 @@
-// Package notify delivers attack lifecycle notifications to Telegram and a
-// generic JSON webhook. Delivery is best-effort and asynchronous: a slow or
-// failing notification channel must never stall detection or mitigation.
+// Package notify delivers attack lifecycle notifications to Telegram, a
+// generic JSON webhook, Slack, Mattermost, email and an exec hook. Delivery
+// is best-effort and asynchronous: a slow or failing notification channel
+// must never stall detection or mitigation.
 package notify
 
 import (
@@ -8,6 +9,7 @@ import (
 	"context"
 	"crypto/tls"
 	"encoding/json"
+	"errors"
 	"fmt"
 	"log/slog"
 	"net/http"
@@ -45,7 +47,7 @@ type Notifier struct {
 // New creates a Notifier reading channel configuration from store.
 func New(store *config.Store, log *slog.Logger) *Notifier {
 	slots := make(map[string]chan struct{})
-	for _, ch := range []string{"telegram", "webhook", "slack", "email", "exec"} {
+	for _, ch := range []string{"telegram", "webhook", "slack", "mattermost", "email", "exec"} {
 		slots[ch] = make(chan struct{}, maxConcurrentPerChannel)
 	}
 	return &Notifier{
@@ -173,6 +175,9 @@ func (n *Notifier) dispatch(ctx context.Context, p Payload) {
 	if cfg.Notify.Slack.WebhookURL != "" {
 		n.launch("slack", func() { n.sendSlack(ctx, cfg.Notify.Slack.WebhookURL, p) })
 	}
+	if cfg.Notify.Mattermost.WebhookURL != "" {
+		n.launch("mattermost", func() { n.sendMattermost(ctx, cfg.Notify.Mattermost, p) })
+	}
 	if cfg.Notify.Email.SMTPHost != "" {
 		n.launch("email", func() { n.sendEmail(cfg.Notify.Email, p) })
 	}
@@ -224,7 +229,7 @@ func (n *Notifier) sendTelegram(ctx context.Context, cfg *config.Config, token s
 
 func (n *Notifier) sendWebhook(ctx context.Context, rawURL string, p Payload) {
 	if _, err := url.ParseRequestURI(rawURL); err != nil {
-		n.recordResult("webhook", fmt.Errorf("invalid webhook url: %w", err))
+		n.recordResult("webhook", fmt.Errorf("invalid webhook url: %w", redactURLError(err)))
 		return
 	}
 	body, err := json.Marshal(p)
@@ -241,18 +246,39 @@ func (n *Notifier) post(ctx context.Context, endpoint, contentType string, body 
 	defer cancel()
 	req, err := http.NewRequestWithContext(reqCtx, http.MethodPost, endpoint, bytes.NewReader(body))
 	if err != nil {
-		return err
+		return redactURLError(err)
 	}
 	req.Header.Set("Content-Type", contentType)
 	resp, err := n.client.Do(req)
 	if err != nil {
-		return err
+		return redactURLError(err)
 	}
 	defer func() { _ = resp.Body.Close() }()
 	if resp.StatusCode < 200 || resp.StatusCode >= 300 {
 		return fmt.Errorf("notification endpoint returned status %d", resp.StatusCode)
 	}
 	return nil
+}
+
+// redactURLError keeps only the scheme and host of the URL a net/url or
+// net/http error quotes. The rest is secret: a Slack or Mattermost webhook
+// path is its token, the Telegram API path carries the bot token, and a
+// generic webhook may carry one in its path or query. The error is logged.
+func redactURLError(err error) error {
+	var ue *url.Error
+	if !errors.As(err, &ue) {
+		return err
+	}
+	return fmt.Errorf("%s %s: %w", ue.Op, redactedEndpoint(ue.URL), ue.Err)
+}
+
+// redactedEndpoint renders a URL as scheme://host only.
+func redactedEndpoint(raw string) string {
+	u, err := url.Parse(raw)
+	if err != nil || u.Host == "" {
+		return "<endpoint>"
+	}
+	return u.Scheme + "://" + u.Host
 }
 
 func (n *Notifier) recordResult(channel string, err error) {
@@ -322,18 +348,26 @@ func formatTelegram(p Payload) string {
 // formatClassification renders the inferred attack vector line shared by
 // the chat and email texts.
 func formatClassification(c *engine.Classification) string {
+	if t := classificationText(c); t != "" {
+		return "Type: " + t + "\n"
+	}
+	return ""
+}
+
+// classificationText renders the inferred attack vector without a label.
+func classificationText(c *engine.Classification) string {
 	if c == nil {
 		return ""
 	}
 	if c.Confidence == 0 {
 		// mixed: no signature matched, a percentage would mislead.
-		return fmt.Sprintf("Type: %s\n", c.Type)
+		return string(c.Type)
 	}
-	s := fmt.Sprintf("Type: %s (%.0f%% confidence", c.Type, c.Confidence*100)
+	s := fmt.Sprintf("%s (%.0f%% confidence", c.Type, c.Confidence*100)
 	if c.SrcPort != 0 {
 		s += fmt.Sprintf(", reflected from port %d", c.SrcPort)
 	}
-	return s + ")\n"
+	return s + ")"
 }
 
 // formatSample renders a compact one-line summary of the attack sample for

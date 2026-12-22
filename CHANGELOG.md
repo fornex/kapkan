@@ -19,6 +19,31 @@ security-relevant.
 
 ## [Unreleased]
 
+### Config changes
+
+- **Added** `notify.mattermost` (`webhook_url`, optional `channel`, `username`, `footer`): a native
+  Mattermost channel. No migration: existing configs are unaffected, and a Slack channel pointed at
+  a Mattermost webhook keeps working as before.
+
+### Security
+
+- **notifications:** a failed delivery no longer writes the endpoint's full URL to the log. Go
+  quotes the request URL in transport errors, and for Slack the webhook path, for Telegram the
+  bot API path and for a generic webhook possibly its path or query hold a secret. The log now
+  names the scheme and host only. A rejected `notify.slack.webhook_url` no longer quotes the URL
+  either: that message also lands in the config-reload audit row.
+
+### Added
+
+- **notifications:** native Mattermost cards (#16). Each attack start and end, and each update
+  notice, arrives as a message attachment instead of a plain-text paragraph. The sidebar is red
+  when an attack starts live, amber in dry-run or when the ban was rejected, and green when the
+  attack ends. Target, direction, attack type, protocol, trigger, rates, top sources, top
+  source AS and ports, and the ban sit in two columns, with the route below them. The footer names
+  the sender (`kapkan · <hostname>` by default, or `footer` for a site or sensor label) beside the
+  event time. Like Slack's, the webhook URL must be https (http only to loopback). The console and
+  `/api/v1/status` list the channel as `mattermost`.
+
 ## [1.10.0] - 2026-12-15
 
 ### Added

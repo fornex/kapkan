@@ -181,7 +181,7 @@ func New(store *config.Store, log *slog.Logger) (*App, error) {
 			Current:  buildinfo.Version(),
 		}
 		// When update_check.notify is set, fan a newly-seen release out through
-		// the configured notification channels (Telegram/webhook/Slack/email).
+		// the configured notification channels (Telegram/webhook/Slack/Mattermost/email).
 		if uc.Notify {
 			notifier := a.Notify
 			ucfg.OnAvailable = func(st update.Status) {
