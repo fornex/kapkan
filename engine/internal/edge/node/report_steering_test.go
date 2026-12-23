@@ -84,7 +84,7 @@ func steerJSON(v any) string {
 func TestSteerReportNamedSubset(t *testing.T) {
 	at := steerReportAt
 	now := time.Date(2026, 12, 22, 13, 0, 31, 5, time.FixedZone("UTC+3", 3*60*60))
-	got := steerReportOf(steerReportStatus(), steerSpeaker(""), now)
+	got := steerReportOf(steerReportStatus(), SteerSpeaker(""), now)
 	want := &api.EdgeReportSteering{
 		Enabled: true,
 		At:      now.UTC(),
@@ -116,18 +116,18 @@ func TestSteerReportNamedSubset(t *testing.T) {
 // set, else the shipped bird2 consumer's name alone — never -steer's by
 // default — and that a name nobody reads under leaves the block unread.
 func TestSteerReportSpeakerNames(t *testing.T) {
-	if got := steerSpeaker(""); got != "kapkan-steer-bird" {
-		t.Fatalf(`steerSpeaker("") = %q, want kapkan-steer-bird`, got)
+	if got := SteerSpeaker(""); got != "kapkan-steer-bird" {
+		t.Fatalf(`SteerSpeaker("") = %q, want kapkan-steer-bird`, got)
 	}
-	if got := steerSpeaker("mybird"); got != "mybird" {
-		t.Fatalf(`steerSpeaker("mybird") = %q, want mybird`, got)
+	if got := SteerSpeaker("mybird"); got != "mybird" {
+		t.Fatalf(`SteerSpeaker("mybird") = %q, want mybird`, got)
 	}
 	at, now := steerReportAt, steerReportAt.Add(time.Second)
 
 	// A speaker driven through -steer, named in steering.consumer: its read of
 	// the second target counts, and the bird's reads do not.
 	st := steerReportStatus()
-	rs := steerReportOf(st, steerSpeaker(SteerConsumerCLI), now)
+	rs := steerReportOf(st, SteerSpeaker(SteerConsumerCLI), now)
 	if !rs.VIPs[0].ConsumedAt.IsZero() || !rs.VIPs[1].ConsumedAt.Equal(at.Add(-2*time.Second)) ||
 		!rs.ConsumedAt.Equal(at.Add(-2*time.Second)) || rs.Consumer == nil ||
 		*rs.Consumer != (api.EdgeReportSteerConsumer{Name: "kapkan-edge-steer", Dry: false}) {
@@ -135,7 +135,7 @@ func TestSteerReportSpeakerNames(t *testing.T) {
 	}
 
 	// A name nobody has read under: no consumer, nothing read.
-	rs = steerReportOf(st, steerSpeaker("mybird"), now)
+	rs = steerReportOf(st, SteerSpeaker("mybird"), now)
 	if rs.Consumer != nil || !rs.ConsumedAt.IsZero() || !rs.VIPs[0].ConsumedAt.IsZero() || !rs.VIPs[1].ConsumedAt.IsZero() {
 		t.Fatalf("speaker mybird, never read: %s", steerJSON(rs))
 	}
@@ -144,7 +144,7 @@ func TestSteerReportSpeakerNames(t *testing.T) {
 	// read the newest across the targets — here the last target's, dry.
 	st.Targets[0].Readers = append(st.Targets[0].Readers, SteerReader{Consumer: "mybird", At: at.Add(-6 * time.Second), Verdict: steer.StateWithdraw})
 	st.Targets[1].Readers = append(st.Targets[1].Readers, SteerReader{Consumer: "mybird", Dry: true, At: at.Add(-5 * time.Second), Verdict: steer.StateAnnounce})
-	rs = steerReportOf(st, steerSpeaker("mybird"), now)
+	rs = steerReportOf(st, SteerSpeaker("mybird"), now)
 	if !rs.VIPs[0].ConsumedAt.Equal(at.Add(-6*time.Second)) || !rs.VIPs[1].ConsumedAt.Equal(at.Add(-5*time.Second)) ||
 		!rs.ConsumedAt.Equal(at.Add(-5*time.Second)) || rs.Consumer == nil ||
 		*rs.Consumer != (api.EdgeReportSteerConsumer{Name: "mybird", Dry: true}) {
@@ -158,13 +158,13 @@ func TestSteerReportSpeakerNames(t *testing.T) {
 func TestSteerReportOff(t *testing.T) {
 	t.Parallel()
 	const off = `{"enabled":false}`
-	if got := steerJSON(steerReportOf(SteeringStatus{}, steerSpeaker(""), steerReportAt)); got != off {
+	if got := steerJSON(steerReportOf(SteeringStatus{}, SteerSpeaker(""), steerReportAt)); got != off {
 		t.Fatalf("steering off: %s, want %s", got, off)
 	}
 	// Whatever else a status that is off carries stays out.
 	st := steerReportStatus()
 	st.Enabled = false
-	if got := steerJSON(steerReportOf(st, steerSpeaker(""), steerReportAt)); got != off {
+	if got := steerJSON(steerReportOf(st, SteerSpeaker(""), steerReportAt)); got != off {
 		t.Fatalf("steering off, the status full: %s, want %s", got, off)
 	}
 
@@ -287,11 +287,11 @@ func steerClone(rs *api.EdgeReportSteering) *api.EdgeReportSteering {
 // body limit beside the largest test error the node reports.
 func TestSteerReportBounded(t *testing.T) {
 	speaker := strings.Repeat("s", 64)
-	if steerSpeaker(speaker) != speaker || !steerConsumerRe.MatchString(speaker) {
+	if SteerSpeaker(speaker) != speaker || !steerConsumerRe.MatchString(speaker) {
 		t.Fatalf("a 64-character name is not one the node records: the worst case is wrong")
 	}
 	now := time.Date(2026, 12, 22, 10, 0, 1, 987654321, time.UTC)
-	rs := steerReportOf(steerWorstStatus(speaker), steerSpeaker(speaker), now)
+	rs := steerReportOf(steerWorstStatus(speaker), SteerSpeaker(speaker), now)
 	if len(rs.VIPs) != steerMaxTargets || rs.Consumer == nil || rs.VIPs[steerMaxTargets-1].ConsumedAt.IsZero() {
 		t.Fatalf("the worst case is not built as intended: %d vips, consumer %+v", len(rs.VIPs), rs.Consumer)
 	}

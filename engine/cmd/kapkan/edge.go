@@ -44,9 +44,9 @@ func runEdgeCommand(args []string, f *cliFlags, out, errOut io.Writer) int {
 	vip := fs.String("vip", "", "the steered address -steer and -s act on (one of steering.vips); omit for the node itself")
 	signalCmd := fs.String("s", "", "change this node's steering and exit: drain|undrain|reset-holddown")
 	reason := fs.String("reason", "", "with -s drain: why, recorded in the drain file")
-	wait := fs.Bool("wait", false, "with -s drain|undrain: wait until a consumer has read the new verdict (for undrain: announce)")
+	wait := fs.Bool("wait", false, "with -s drain|undrain: wait until the speaker's consumer has read the new verdict (for undrain: announce)")
 	force := fs.Bool("force", false, "with -s undrain: also lift the new-node drain (the first node of a new address)")
-	consumer := fs.String("consumer", "", "the consumer's name: -steer reads under it (default kapkan-edge-steer); -wait waits for its read (default: steering.consumer, else any named consumer)")
+	consumer := fs.String("consumer", "", "the consumer's name: -steer reads under it (default kapkan-edge-steer); -wait waits for its read (default: steering.consumer, else kapkan-steer-bird)")
 	if err := fs.Parse(args); err != nil {
 		// For -steer, 0 is announce: help beside it must not read as one.
 		if errors.Is(err, flag.ErrHelp) && !namesSteer(args) {

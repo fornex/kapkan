@@ -1481,11 +1481,33 @@
      red is a live attack and nothing else. The ways out come first. A claim
      the brain no longer counts — a lost node's, or a stale one — is muted
      and says when it was reported. The times are on the brain's clock, like
-     reported_at, so a node whose clock is off reads true here. */
+     reported_at, so a node whose clock is off reads true here.
+
+     A status is said once: when the speaker has read none of the node's
+     verdicts lately (it is down, or reads under another name), one mark
+     says so for the node instead of one per address. An address's own mark
+     wraps under its badge, indented and closer to it than to the next
+     address. */
   var STEER_TONE = { announce: "badge--calm", withdraw: "badge--elev", drain: "badge--elev", unknown: "badge--muted" };
   var STEER_RANK = { withdraw: 0, drain: 1, unknown: 2, announce: 3 };
   var STEER_SHOWN = 6, STEER_BANNERS = 3, STEER_ADDRS = 3;
   var STEER_HINTS = { refused: true, not_tls: true, unbound: true, drained: true, new_node: true };
+  /* The verdicts and the reasons the console labels: exactly those of the
+     steering wire (edge_steer_wire.go). Any other value is shown as sent, so
+     one added to the wire reads as its raw name until it is added here. */
+  var STEER_VERDICTS = { announce: 1, withdraw: 1, drain: 1, unknown: 1 };
+  var STEER_REASONS = { ok: 1, refused: 1, not_tls: 1, unbound: 1, drained: 1, new_node: 1, starting: 1, stale: 1 };
+  /* A claim's address, verdict and reason are a node's word, passed on by
+     the brain as claimed, so every lookup keyed by one is an own-property
+     one, as for an h3 state (edgeH3StateLabel). A bare lookup walks the
+     prototype chain: a verdict "constructor" finds Object.prototype's
+     constructor, and the badge reads "function Object() { [native code] }"
+     in its text and its class; a reason "constructor" asks for a hint string
+     that does not exist, and the banner ends with its raw key; an address
+     "toString" gets an unread mark the brain never sent. */
+  function own(o, k) { return Object.prototype.hasOwnProperty.call(o, k); }
+  function steerVerdictLabel(v) { return own(STEER_VERDICTS, v) ? I.label("steerVerdict", v) : v; }
+  function steerReasonLabel(r) { return own(STEER_REASONS, r) ? I.label("steerReason", r) : r; }
   /* a relative time, or null for a missing or unparsable one: I.rel throws
      on an invalid date, and a node's claim must never blank the view */
   function steerRel(iso) {
@@ -1497,44 +1519,53 @@
     if (!s) return h("td", { class: "td-muted", text: "—" });
     if (!s.enabled) return h("td", {}, h("span", { class: "td-muted", text: I.t("en.steer.off") }));
     var old = s.stale || !n.alive;
-    var unread = {};
+    var unread = Object.create(null);
     if (!old) (s.unread || []).forEach(function (a) { unread[a] = true; });
-    var rank = function (r) { return STEER_RANK[r.verdict] != null ? STEER_RANK[r.verdict] : 2; };
+    var rank = function (r) { return own(STEER_RANK, r.verdict) ? STEER_RANK[r.verdict] : 2; };
     var reqs = (s.requested || []).slice().sort(function (a, b) {
       return rank(a) - rank(b) || (unread[b.address] ? 1 : 0) - (unread[a.address] ? 1 : 0);
     });
+    var allUnread = reqs.length > 0 && reqs.every(function (r) { return unread[r.address]; });
     var kids = [];
     if (old) kids.push(h("div", { class: "td-muted", text: I.t("en.steer.stale", { t: steerRel(n.reported_at) || I.t("common.na") }) }));
+    if (allUnread) {
+      kids.push(h("div", { class: "row wrap" }, reqs.some(function (r) { return r.consumed_at; })
+        ? K.badge("badge--elev", I.t("en.steer.unread.all"), "clock", I.t("en.steer.unread.all.title", { s: unreadAfter }))
+        : K.badge("badge--elev", I.t("en.steer.never"), "clock", I.t("en.steer.never.all.title"))));
+    }
     reqs.slice(0, STEER_SHOWN).forEach(function (r) {
       var addr = r.address === "node" ? I.t("en.steer.node") : r.address;
       var since = steerRel(r.since);
-      var title = I.label("steerReason", r.reason || "") + (since ? " · " + since : "");
-      var line = [K.badge(old ? "badge--muted" : STEER_TONE[r.verdict] || "badge--muted", addr + " · " + I.label("steerVerdict", r.verdict), null, title)];
-      if (unread[r.address]) {
-        line.push(r.consumed_at
+      var title = steerReasonLabel(r.reason || "") + (since ? " · " + since : "");
+      var tone = !old && own(STEER_TONE, r.verdict) ? STEER_TONE[r.verdict] : "badge--muted";
+      var line = [K.badge(tone, addr + " · " + steerVerdictLabel(r.verdict), null, title)];
+      if (unread[r.address] && !allUnread) {
+        var mark = r.consumed_at
           ? K.badge("badge--elev", I.t("en.steer.unread"), "clock", I.t("en.steer.unread.title", { s: unreadAfter }))
-          : K.badge("badge--elev", I.t("en.steer.never"), "clock", I.t("en.steer.never.title")));
+          : K.badge("badge--elev", I.t("en.steer.never"), "clock", I.t("en.steer.never.title"));
+        mark.style.marginLeft = "12px"; /* under its own address when it wraps */
+        line.push(mark);
       }
-      kids.push(h("div", { class: "row wrap", style: { gap: "4px" } }, line));
+      kids.push(h("div", { class: "row wrap", style: { gap: "2px 4px" } }, line));
     });
     if (reqs.length > STEER_SHOWN) {
-      kids.push(K.badge("badge--muted", I.t("en.steer.more", { n: I.num(reqs.length - STEER_SHOWN) }), null,
-        reqs.slice(STEER_SHOWN).map(function (r) { return r.address + " · " + I.label("steerVerdict", r.verdict); }).join("\n")));
+      kids.push(h("div", { class: "row wrap" }, K.badge("badge--muted", I.t("en.steer.more", { n: I.num(reqs.length - STEER_SHOWN) }), null,
+        reqs.slice(STEER_SHOWN).map(function (r) { return r.address + " · " + steerVerdictLabel(r.verdict); }).join("\n"))));
     }
     var read = s.consumer && steerRel(s.consumed_at);
     if (read) {
-      kids.push(h("div", { class: "row wrap td-muted", style: { gap: "4px" } }, [
+      kids.push(h("div", { class: "row wrap td-muted", style: { gap: "2px 4px" } }, [
         h("span", { text: I.t("en.steer.readby", { c: s.consumer.name, t: read }) }),
-        s.consumer.dry ? K.badge("badge--dry", I.t("mode.dryrun")) : null
+        s.consumer.dry ? K.badge(old ? "badge--muted" : "badge--dry", I.t("mode.dryrun"), null, I.t("en.steer.dry.title")) : null
       ]));
     }
-    return h("td", {}, kids);
+    return h("td", {}, h("div", { class: "stack", style: { gap: "6px" } }, kids));
   }
   /* One banner per shared cause — a verdict, a reason and the same nodes —
      listing its addresses, at most STEER_BANNERS of them; a fleet-wide
      failure on 64 addresses is one banner, not 64. */
   function edgeSteerAdviceBanners(list) {
-    var groups = [], byKey = {};
+    var groups = [], byKey = Object.create(null);
     (list || []).forEach(function (a) {
       var key = [a.verdict, a.reason, (a.nodes || []).join(","), a.carrying].join("|");
       if (!byKey[key]) { byKey[key] = { a: a, addrs: [] }; groups.push(byKey[key]); }
@@ -1545,8 +1576,8 @@
       var addrs = g.addrs.slice(0, STEER_ADDRS).join(", ") +
         (g.addrs.length > STEER_ADDRS ? " " + I.t("en.steer.more", { n: I.num(g.addrs.length - STEER_ADDRS) }) : "");
       var text = I.plural(a.carrying, "edgeSteerAdvice", { a: addrs, k: I.num(nodes.length),
-        v: I.label("steerVerdict", a.verdict), r: I.label("steerReason", a.reason), nodes: nodes.join(", ") });
-      if (STEER_HINTS[a.reason]) text += " " + I.t("en.steer.hint." + a.reason);
+        v: steerVerdictLabel(a.verdict), r: steerReasonLabel(a.reason), nodes: nodes.join(", ") });
+      if (own(STEER_HINTS, a.reason)) text += " " + I.t("en.steer.hint." + a.reason);
       return h("div", { class: "banner banner--dry", attrs: { role: "status" } }, [
         w.icon("shield-alert"), h("span", { class: "banner__txt", text: text })]);
     });

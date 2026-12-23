@@ -199,7 +199,8 @@ func TestEdgeSteerAgainstARealNode(t *testing.T) {
 	_ = pick.Close()
 	// The node itself is the target (no VIPs; 127.0.0.1 alone under
 	// disable_ipv6): edge.yaml refuses a loopback VIP, and a VIP this host
-	// does not hold probes blind.
+	// does not hold probes blind. steering.consumer names the speaker's
+	// healthcheck, `it`, so -wait waits for its read.
 	cfg := writeEdgeYAML(t, fmt.Sprintf(`controller:
   url: %s
   token_env: KAPKAN_TEST_EDGE_TOKEN
@@ -216,6 +217,7 @@ steering:
   enabled: true
   interval_seconds: 1
   recover_after: 3
+  consumer: it
   vips: []
 `, srv.URL, state, sockets, listen, fakeTerminator(t, "nginx version: nginx/1.26.3\n")))
 	ec, err := config.LoadEdgeNode(cfg)

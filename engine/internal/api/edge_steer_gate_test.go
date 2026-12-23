@@ -2,16 +2,18 @@ package api
 
 // The steering witness's gates: I5 on the brain. The brain only witnesses a
 // node's steering — it has no write path to a verdict: no field of the zone
-// document, no write route and no lever reaches one, and nothing that reads a
-// steering claim acts. A well-meant change can break that without a
+// document, no write route and no lever reaches one, and nothing that holds a
+// steering claim acts, or leaves it in a Server field where something that
+// acts could read it. A well-meant change can break that without a
 // behavioural test noticing — the advice "helpfully" pausing a lever, a
 // document field "for the console" — so the shape is pinned here, and each
-// failure says which half of the rule broke.
+// failure says which part of the rule broke.
 
 import (
 	"go/ast"
 	"go/parser"
 	"go/token"
+	"maps"
 	"os"
 	"reflect"
 	"slices"
@@ -28,13 +30,16 @@ import (
 const gateI5 = `I5: the brain has no write path to a node's steering. The brain witnesses —
 the inventory, the steer_* events, the advice — and never steers: no zone
 document field, write route or lever may depend on a steering claim, and
-nothing that reads one may ban, route, audit or change the document. A change
-here is a design round (edge-spec §8, E7), not a field.`
+nothing that holds one (reads it, or gets it back from a call) may ban, route,
+audit, reload the config or change the document, or leave it in a Server
+field the witness does not read or keep. A change here is a design round
+(edge-spec §8, E7), not a field.`
 
 // TestGateEdgeDocNamesNoSteering: no field of the zone document — the one
 // thing the brain sends a node — is named for steering, at any depth.
 func TestGateEdgeDocNamesNoSteering(t *testing.T) {
-	bad := []string{"steer", "vip", "announce", "withdraw", "drain", "verdict", "route", "prefix", "bgp"}
+	bad := []string{"steer", "vip", "announce", "withdraw", "drain", "verdict", "route", "prefix", "bgp",
+		"advice", "speaker", "consumer", "requested"}
 	seen := map[reflect.Type]bool{}
 	var walk func(rt reflect.Type, path string)
 	walk = func(rt reflect.Type, path string) {
@@ -77,12 +82,22 @@ func TestGateEdgeDocNamesNoSteering(t *testing.T) {
 type gateRefs struct {
 	funcs   map[string]bool            // every func and method name
 	refs    map[string]map[string]bool // name → identifiers it mentions
-	handler *ast.FuncDecl              // Server.Handler
+	returns map[string]bool            // the names declared with results
+	// onServer maps a function to the names it selects on a Server — on its
+	// receiver, or on a parameter of type Server or *Server — fields and
+	// methods alike.
+	onServer map[string]map[string]bool
+	// serverMethods are the methods declared on Server. A method promoted
+	// from a type Server embeds is not one: it works on Server state outside
+	// the witness, as a field does.
+	serverMethods map[string]bool
+	handler       *ast.FuncDecl // Server.Handler
 }
 
 func gateParse(t *testing.T) gateRefs {
 	t.Helper()
-	g := gateRefs{funcs: map[string]bool{}, refs: map[string]map[string]bool{}}
+	g := gateRefs{funcs: map[string]bool{}, refs: map[string]map[string]bool{}, returns: map[string]bool{},
+		onServer: map[string]map[string]bool{}, serverMethods: map[string]bool{}}
 	entries, err := os.ReadDir(".")
 	if err != nil {
 		t.Fatal(err)
@@ -110,8 +125,14 @@ func gateParse(t *testing.T) gateRefs {
 			if fd, ok := d.(*ast.FuncDecl); ok {
 				decls = append(decls, decl{fd, pkgs})
 				g.funcs[fd.Name.Name] = true
-				if fd.Name.Name == "Handler" && fd.Recv != nil {
-					g.handler = fd
+				if fd.Type.Results.NumFields() > 0 {
+					g.returns[fd.Name.Name] = true
+				}
+				if fd.Recv != nil && gateTypeName(fd.Recv.List[0].Type) == "Server" {
+					g.serverMethods[fd.Name.Name] = true
+					if fd.Name.Name == "Handler" {
+						g.handler = fd
+					}
 				}
 			}
 		}
@@ -123,6 +144,12 @@ func gateParse(t *testing.T) gateRefs {
 			ids = map[string]bool{}
 			g.refs[fd.Name.Name] = ids
 		}
+		server := gateServerNames(fd)
+		on := g.onServer[fd.Name.Name]
+		if on == nil && len(server) > 0 {
+			on = map[string]bool{}
+			g.onServer[fd.Name.Name] = on
+		}
 		// Every identifier the declaration mentions — receiver, signature and
 		// body — except a package's own names (http.Handler, time.Now): those
 		// are another package's, never this one's functions.
@@ -133,8 +160,13 @@ func gateParse(t *testing.T) gateRefs {
 			ast.Inspect(n, func(n ast.Node) bool {
 				switch x := n.(type) {
 				case *ast.SelectorExpr:
-					if p, ok := x.X.(*ast.Ident); ok && pkgs[p.Name] {
-						return false
+					if p, ok := x.X.(*ast.Ident); ok {
+						if pkgs[p.Name] {
+							return false
+						}
+						if server[p.Name] {
+							on[x.Sel.Name] = true
+						}
 					}
 				case *ast.Ident:
 					ids[x.Name] = true
@@ -147,6 +179,38 @@ func gateParse(t *testing.T) gateRefs {
 		t.Fatal("no Server.Handler in package api; the gate is reading the wrong files")
 	}
 	return g
+}
+
+// gateTypeName is the name of a named type, or of the one a pointer points
+// to: "Server" for both Server and *Server; "" for any other type expression.
+func gateTypeName(e ast.Expr) string {
+	if p, ok := e.(*ast.StarExpr); ok {
+		e = p.X
+	}
+	if id, ok := e.(*ast.Ident); ok {
+		return id.Name
+	}
+	return ""
+}
+
+// gateServerNames are the names a declaration binds to a Server: its
+// receiver, and its parameters of type Server or *Server.
+func gateServerNames(fd *ast.FuncDecl) map[string]bool {
+	out := map[string]bool{}
+	for _, list := range []*ast.FieldList{fd.Recv, fd.Type.Params} {
+		if list == nil {
+			continue
+		}
+		for _, field := range list.List {
+			if gateTypeName(field.Type) != "Server" {
+				continue
+			}
+			for _, n := range field.Names {
+				out[n.Name] = true
+			}
+		}
+	}
+	return out
 }
 
 // gateImportName is the name a file uses for an import: its alias, else the
@@ -178,6 +242,34 @@ func (g gateRefs) tainted(fn string) bool {
 		}
 	}
 	return false
+}
+
+// holders is every function that holds steering data: each that reads it
+// (tainted), and, until nothing changes, each that mentions a holder declared
+// with results — the data may come back to it as a value. A holder that
+// returns nothing hands its caller nothing this way.
+func (g gateRefs) holders() map[string]bool {
+	holds := map[string]bool{}
+	for fn := range g.funcs {
+		if g.tainted(fn) {
+			holds[fn] = true
+		}
+	}
+	for changed := true; changed; {
+		changed = false
+		for fn := range g.funcs {
+			if holds[fn] {
+				continue
+			}
+			for id := range g.refs[fn] {
+				if holds[id] && g.returns[id] {
+					holds[fn], changed = true, true
+					break
+				}
+			}
+		}
+	}
+	return holds
 }
 
 // path is the reference chain from root to the first function where stop
@@ -257,10 +349,11 @@ func (g gateRefs) writeRoutes() map[string][]string {
 //     neither the zone document's builder nor the zones status (the one edge
 //     read a tenant-scoped token gets) reaches a function that reads steering
 //     data;
-//   - no function that reads steering data reaches the document's builders
-//     or the state the document carries (the lever, the issuance slots and
-//     challenges, the clearance keys), the audit trail, the config reload,
-//     or the mitigator.
+//   - no function that holds steering data (holders: one that reads it, or
+//     gets it back from a call) reaches the document's builders or the state
+//     the document carries (the lever, the issuance slots and challenges, the
+//     clearance keys), the audit trail, the config reload, the detection
+//     engine, or the mitigator.
 func TestGateNoWriteRouteReachesSteering(t *testing.T) {
 	g := gateParse(t)
 	routes := g.writeRoutes()
@@ -281,6 +374,10 @@ func TestGateNoWriteRouteReachesSteering(t *testing.T) {
 	}
 	if g.path("handleEdgeNodeReport", g.tainted) == nil {
 		t.Fatal("the report route reaches no steering reader: the witness is not wired, or the gate cannot follow it")
+	}
+	holds := g.holders()
+	if !holds["observe"] {
+		t.Fatal("observe does not hold steering data by this gate's rule, though it takes the steer_changed events diffReports returns; the rule no longer follows return values")
 	}
 
 	patterns := make([]string, 0, len(routes))
@@ -313,10 +410,12 @@ func TestGateNoWriteRouteReachesSteering(t *testing.T) {
 	// wakes the parked polls through it. By identifier: the Server fields
 	// every other action goes through — the mitigator (bans, routes, source
 	// blocks, scrub-node presence), the lever, the issuance and clearance
-	// tables, the audit writer — the config reload, and the mitigator's
-	// calls by name.
+	// tables, the audit writer, the reload hook (it pushes a config into the
+	// data plane's kernel maps), the detection engine (it takes the flows
+	// bans are decided on) — the config reload, and the mitigator's calls by
+	// name.
 	actFuncs := []string{"edgeSnapshotFor", "buildEdgeDocServed", "buildEdgeDoc", "writeAudit", "notify", "publish", "sweepLocked", "ensureLocked", "saveLocked", "setPath"}
-	actIdents := []string{"mit", "edgeLever", "edgeIssuance", "edgeClearance", "auditW", "Reload",
+	actIdents := []string{"mit", "edgeLever", "edgeIssuance", "edgeClearance", "auditW", "reloadHook", "eng", "Reload",
 		"ManualBan", "ManualUnban", "BlockSource", "BlockSourceFingerprint", "UnblockSource", "OnAttackStarted", "OnAttackEnded",
 		"OnAttackOngoing", "SetDataplaneCounters", "SignalRestart", "NodePollStarted", "NodePollEnded", "WriteAudit"}
 	for _, f := range actFuncs {
@@ -335,17 +434,48 @@ func TestGateNoWriteRouteReachesSteering(t *testing.T) {
 		}
 		return false
 	}
-	names := make([]string, 0, len(g.funcs))
-	for fn := range g.funcs {
-		names = append(names, fn)
+	for _, fn := range slices.Sorted(maps.Keys(holds)) {
+		if chain := g.path(fn, acts); chain != nil {
+			t.Errorf("%s holds steering data and reaches an action through %s.\n%s", fn, strings.Join(chain, " → "), gateI5)
+		}
 	}
-	sort.Strings(names)
-	for _, fn := range names {
-		if !g.tainted(fn) {
+}
+
+// TestGateNoServerFieldCarriesSteering is I5's data half on the brain. The
+// test above follows calls and return values, not state: a claim could leave
+// the witness through a Server field — a flag a lever reads, a channel, a
+// stored func such as the reload hook — and be acted on where that test does
+// not look. So no function that holds steering data reaches a function that
+// names, on a Server, any field but those the witness and the inventory read
+// or keep: the witness's own state, the reports and the presence it judges,
+// the history its events go to, the log and the config. State inside
+// s.edgeSteer is the witness's to grow; a new Server field is a new way out.
+func TestGateNoServerFieldCarriesSteering(t *testing.T) {
+	g := gateParse(t)
+	fields := []string{"edgeSteer", "edgeReports", "edgePresence", "edgeHist", "log", "store"}
+	holds := g.holders()
+	for _, want := range []string{"edgeSteerEvaluate", "handleEdgeNodes"} {
+		if !holds[want] || !g.onServer[want]["edgeSteer"] {
+			t.Fatalf("%s does not hold steering data and name s.edgeSteer by this gate's rule; the gate is reading the wrong shape", want)
+		}
+	}
+	// outside is what fn names on a Server that is neither a method of
+	// Server nor one of fields.
+	outside := func(fn string) []string {
+		var out []string
+		for _, sel := range slices.Sorted(maps.Keys(g.onServer[fn])) {
+			if !g.serverMethods[sel] && !slices.Contains(fields, sel) {
+				out = append(out, sel)
+			}
+		}
+		return out
+	}
+	for _, fn := range slices.Sorted(maps.Keys(holds)) {
+		chain := g.path(fn, func(at string) bool { return len(outside(at)) > 0 })
+		if chain == nil {
 			continue
 		}
-		if chain := g.path(fn, acts); chain != nil {
-			t.Errorf("%s reads steering data and reaches an action through %s.\n%s", fn, strings.Join(chain, " → "), gateI5)
-		}
+		t.Errorf("%s holds steering data and reaches Server's %s through %s; steering data may reach no Server field but %s.\n%s",
+			fn, strings.Join(outside(chain[len(chain)-1]), ", "), strings.Join(chain, " → "), strings.Join(fields, ", "), gateI5)
 	}
 }

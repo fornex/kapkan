@@ -9,9 +9,11 @@ package api
 
 import (
 	"bytes"
+	"cmp"
 	"encoding/json"
 	"fmt"
 	"log/slog"
+	"math"
 	"net/http"
 	"net/http/httptest"
 	"os"
@@ -160,9 +162,38 @@ func steerPost(t *testing.T, h http.Handler, node string, rep EdgeReport) {
 	}
 }
 
+// steerAt is a report a timeline stores as node's, at after its start.
+type steerAt struct {
+	at   time.Duration
+	node string
+	rep  EdgeReport
+}
+
+// steerTimeline drives the witness over a clock of its own, from t0 to
+// t0+until: each report is stored and judged at its instant, as the report
+// handler does, and between them the witness judges every 5 s, as the
+// presence ticker does; check runs after every judgement. The nodes'
+// presence is the caller's.
+func steerTimeline(s *Server, cfg *config.Config, t0 time.Time, until time.Duration, reports []steerAt, check func(now time.Time)) {
+	reports = slices.Clone(reports)
+	slices.SortStableFunc(reports, func(a, b steerAt) int { return cmp.Compare(a.at, b.at) })
+	next := 0
+	for tick := time.Duration(0); tick <= until; tick += 5 * time.Second {
+		for ; next < len(reports) && reports[next].at <= tick; next++ {
+			now := t0.Add(reports[next].at)
+			s.edgeReports.put(reports[next].node, reports[next].rep, now)
+			s.edgeSteerEvaluate(cfg, now)
+			check(now)
+		}
+		s.edgeSteerEvaluate(cfg, t0.Add(tick))
+		check(t0.Add(tick))
+	}
+}
+
 // TestEdgeReportSteeringWire pins the claim's keys, which the node, the brain
 // and an older brain are written against: the full block, the block of a node
-// with steering off, and the consumer's two keys even when they are empty.
+// with steering off, the consumer's two keys even when they are empty, and
+// the report interval beside the block, which a report without one omits.
 func TestEdgeReportSteeringWire(t *testing.T) {
 	t0 := time.Date(2026, 12, 22, 10, 0, 0, 0, time.UTC)
 	full := EdgeReportSteering{
@@ -188,6 +219,9 @@ func TestEdgeReportSteeringWire(t *testing.T) {
 		{"the full block", full, want},
 		{"a node with steering off", EdgeReportSteering{}, `{"enabled":false}`},
 		{"a consumer without a name, reading live", EdgeReportSteerConsumer{}, `{"name":"","dry":false}`},
+		{"a report stating its interval", EdgeReport{Steering: &EdgeReportSteering{}, ReportIntervalSeconds: 300},
+			`{"steering":{"enabled":false},"report_interval_seconds":300}`},
+		{"a report without an interval", EdgeReport{Steering: &EdgeReportSteering{}}, `{"steering":{"enabled":false}}`},
 	} {
 		got, err := json.Marshal(c.v)
 		if err != nil {
@@ -406,25 +440,29 @@ func TestEdgeSteerInventory(t *testing.T) {
 		t.Errorf("a node with steering off reads %s, want {\"enabled\":false}", got)
 	}
 
-	// The reading itself; the node's clock runs three hours behind.
+	// The reading itself; the node's clock runs three hours behind. stored is
+	// a report the brain received at recv, gap after the node's previous one.
 	recv := time.Date(2026, 12, 22, 10, 0, 0, 0, time.UTC)
 	nodeAt := recv.Add(-3 * time.Hour)
+	stored := func(rs *EdgeReportSteering, interval int, gap time.Duration) storedEdgeReport {
+		return storedEdgeReport{report: EdgeReport{Steering: rs, ReportIntervalSeconds: interval}, at: recv, gap: gap}
+	}
 	// A consumer named without a read time shows neither: the console ages
 	// consumed_at and must not be handed a name without one.
-	got := edgeSteerStatusOf(&EdgeReportSteering{Enabled: true, At: nodeAt,
+	got := edgeSteerStatusOf(stored(&EdgeReportSteering{Enabled: true, At: nodeAt,
 		VIPs:     []EdgeReportSteerVIP{{Address: steerTestVIP, Verdict: EdgeSteerAnnounce, ConsumedAt: nodeAt}},
-		Consumer: &EdgeReportSteerConsumer{Name: "kapkan-steer-bird", Dry: true}}, recv, 10*time.Second, recv)
+		Consumer: &EdgeReportSteerConsumer{Name: "kapkan-steer-bird", Dry: true}}, 10, 10*time.Second), recv)
 	if got.Consumer != nil || !got.ConsumedAt.IsZero() {
 		t.Errorf("a consumer without a read time: %+v %s", got.Consumer, got.ConsumedAt)
 	}
 	// A claim without at: no offset to move an instant by, so none is shown,
 	// and unread goes by whether an address was read at all.
-	got = edgeSteerStatusOf(&EdgeReportSteering{Enabled: true,
+	got = edgeSteerStatusOf(stored(&EdgeReportSteering{Enabled: true,
 		VIPs: []EdgeReportSteerVIP{
 			{Address: steerTestVIP, Verdict: EdgeSteerAnnounce, Reason: "ok", Since: nodeAt.Add(-time.Hour), ConsumedAt: nodeAt.Add(-time.Hour)},
 			{Address: "192.0.2.11", Verdict: EdgeSteerWithdraw, Reason: "refused", Since: nodeAt},
 		},
-		ConsumedAt: nodeAt.Add(-time.Hour), Consumer: &EdgeReportSteerConsumer{Name: "kapkan-steer-bird"}}, recv, 10*time.Second, recv)
+		ConsumedAt: nodeAt.Add(-time.Hour), Consumer: &EdgeReportSteerConsumer{Name: "kapkan-steer-bird"}}, 10, 10*time.Second), recv)
 	if got.Consumer != nil || !got.ConsumedAt.IsZero() || len(got.Requested) != 2 {
 		t.Errorf("a claim without at: %+v", got)
 	}
@@ -442,26 +480,42 @@ func TestEdgeSteerInventory(t *testing.T) {
 	for i := range 70 {
 		many = append(many, EdgeReportSteerVIP{Address: fmt.Sprintf("198.51.100.%d", i), Verdict: EdgeSteerAnnounce})
 	}
-	got = edgeSteerStatusOf(&EdgeReportSteering{Enabled: true, At: nodeAt, VIPs: many}, recv, 10*time.Second, recv)
+	got = edgeSteerStatusOf(stored(&EdgeReportSteering{Enabled: true, At: nodeAt, VIPs: many}, 10, 10*time.Second), recv)
 	if len(got.Requested) != 64 || got.Ignored != 6 || len(got.Unread) != 64 || got.Requested[63].Address != "198.51.100.63" {
 		t.Errorf("70 addresses: %d requested, %d unread, ignored %d; want 64, 64, 6", len(got.Requested), len(got.Unread), got.Ignored)
 	}
-	// Stale: a claim stands a minute, or three of its node's report gaps, or
-	// — the node's first report here — two minutes.
+	// Stale: a claim stands three of the report intervals its report states,
+	// or a minute when that is longer, the node's first report here included,
+	// whatever the gap before it; an interval counts up to an hour. A report
+	// without an interval goes by its gap: three of it, or a minute when that
+	// is longer, and two minutes for the node's first report here.
 	claim := &EdgeReportSteering{Enabled: true, At: nodeAt}
 	for _, c := range []struct {
+		interval   int
 		gap, after time.Duration
 		stale      bool
 	}{
-		{10 * time.Second, 60 * time.Second, false},
-		{10 * time.Second, 61 * time.Second, true},
-		{2 * time.Minute, 6 * time.Minute, false},
-		{2 * time.Minute, 6*time.Minute + time.Second, true},
-		{0, 2 * time.Minute, false},
-		{0, 2*time.Minute + time.Second, true},
+		{0, 10 * time.Second, 60 * time.Second, false},
+		{0, 10 * time.Second, 61 * time.Second, true},
+		{0, 2 * time.Minute, 6 * time.Minute, false},
+		{0, 2 * time.Minute, 6*time.Minute + time.Second, true},
+		{0, 0, 2 * time.Minute, false},
+		{0, 0, 2*time.Minute + time.Second, true},
+		{-10, 0, 2 * time.Minute, false}, // not an interval: the gap's rule
+		{-10, 0, 2*time.Minute + time.Second, true},
+		{10, 0, 60 * time.Second, false}, // a first report stands as any other
+		{10, 0, 61 * time.Second, true},
+		{10, 2 * time.Minute, 61 * time.Second, true}, // a long gap does not stretch it
+		{300, 0, 15 * time.Minute, false},             // a slow node's first report
+		{300, 0, 15*time.Minute + time.Second, true},
+		{120, 100 * time.Millisecond, 6 * time.Minute, false}, // a catch-up report
+		{120, 100 * time.Millisecond, 6*time.Minute + time.Second, true},
+		{7200, 0, 3 * time.Hour, false}, // counted up to an hour
+		{7200, 0, 3*time.Hour + time.Second, true},
+		{math.MaxInt, 10 * time.Second, 3*time.Hour + time.Second, true},
 	} {
-		if st := edgeSteerStatusOf(claim, recv, c.gap, recv.Add(c.after)); st.Stale != c.stale {
-			t.Errorf("gap %s, read %s after receipt: stale = %v, want %v", c.gap, c.after, st.Stale, c.stale)
+		if st := edgeSteerStatusOf(stored(claim, c.interval, c.gap), recv.Add(c.after)); st.Stale != c.stale {
+			t.Errorf("interval %d s, gap %s, read %s after receipt: stale = %v, want %v", c.interval, c.gap, c.after, st.Stale, c.stale)
 		}
 	}
 }
@@ -507,8 +561,8 @@ func TestEdgeSteerStaysUnscoped(t *testing.T) {
 }
 
 // TestEdgeSteerChanged: steer_changed, one event per verdict change between
-// two claims of a node, shared by the addresses that made the same change;
-// every baseline silent.
+// two claims of a node, shared by the addresses that made the same change for
+// the same reason; every baseline silent.
 func TestEdgeSteerChanged(t *testing.T) {
 	t0 := time.Date(2026, 12, 22, 10, 0, 0, 0, time.UTC)
 	t1 := t0.Add(time.Minute)
@@ -541,6 +595,10 @@ func TestEdgeSteerChanged(t *testing.T) {
 			on(announced, v(vipB, EdgeSteerAnnounce, "ok", t0)),
 			on(withdrawn, v(vipB, EdgeSteerWithdraw, "refused", t1)),
 			[]string{"addresses=2 from=announce to=withdraw reason=refused: 192.0.2.10,192.0.2.11"}},
+		{"two addresses, the same move, two reasons, in edge.yaml order",
+			on(announced, v(vipB, EdgeSteerAnnounce, "ok", t0)),
+			on(withdrawn, v(vipB, EdgeSteerWithdraw, "not_tls", t1)),
+			[]string{oneChange, "address=192.0.2.11 from=announce to=withdraw reason=not_tls since=2026-12-22T10:01:00Z"}},
 		{"two addresses, two changes, in edge.yaml order",
 			on(v(vipB, EdgeSteerAnnounce, "ok", t0), announced),
 			on(v(vipB, EdgeSteerWithdraw, "refused", t1), v(vipA, EdgeSteerDrain, "drained", t1)),
@@ -876,9 +934,126 @@ func TestEdgeSteerAdviceLifecycle(t *testing.T) {
 	}
 }
 
+// TestEdgeSteerAdviceTwoCauses: two causes raised in one evaluation — the
+// first after the settle — are two Warn lines and two events, each with its
+// own address, verdict, reason and nodes, and two causes cleared in one
+// evaluation are two Info lines and two events; whether the causes differ in
+// verdict and nodes, or in their reason alone.
+func TestEdgeSteerAdviceTwoCauses(t *testing.T) {
+	const vipB = "192.0.2.20"
+	nodes := []string{"e1", "e2", "e3", "e4"}
+	at := time.Now().UTC()
+	v := func(addr, verdict, reason string) EdgeReportSteerVIP {
+		return EdgeReportSteerVIP{Address: addr, Verdict: verdict, Reason: reason, Since: at}
+	}
+	announce := steerClaim(at, v(steerTestVIP, EdgeSteerAnnounce, "ok"), v(vipB, EdgeSteerAnnounce, "ok"))
+	// details are the events' details; matches holds when each line contains
+	// its want, in order.
+	details := func(ev []storage.EdgeEventRow) []string {
+		var out []string
+		for _, e := range ev {
+			out = append(out, e.Detail)
+		}
+		return out
+	}
+	matches := func(got, want []string) bool {
+		if len(got) != len(want) {
+			return false
+		}
+		for i := range got {
+			if !strings.Contains(got[i], want[i]) {
+				return false
+			}
+		}
+		return true
+	}
+	for _, c := range []struct {
+		name                   string
+		first, second          EdgeReport // e1's and e2's claim; e3's and e4's
+		warns, raised          []string
+		clearLines, clearEvent []string
+	}{
+		{
+			"a withdraw by e1 and e2, a drain by e3 and e4",
+			steerClaim(at, v(steerTestVIP, EdgeSteerWithdraw, "refused"), v(vipB, EdgeSteerAnnounce, "ok")),
+			steerClaim(at, v(steerTestVIP, EdgeSteerAnnounce, "ok"), v(vipB, EdgeSteerDrain, "drained")),
+			[]string{
+				"addresses=192.0.2.10 verdict=withdraw reason=refused nodes=e1,e2 withdrawn=2 carrying=4",
+				"addresses=192.0.2.20 verdict=drain reason=drained nodes=e3,e4 withdrawn=2 carrying=4",
+			},
+			[]string{
+				"raised: address=192.0.2.10 verdict=withdraw reason=refused nodes=2/4 e1,e2",
+				"raised: address=192.0.2.20 verdict=drain reason=drained nodes=2/4 e3,e4",
+			},
+			[]string{"addresses=192.0.2.10 verdict=withdraw reason=refused", "addresses=192.0.2.20 verdict=drain reason=drained"},
+			[]string{"cleared: address=192.0.2.10 verdict=withdraw reason=refused", "cleared: address=192.0.2.20 verdict=drain reason=drained"},
+		},
+		{
+			"the same nodes withdraw two addresses for two reasons",
+			steerClaim(at, v(steerTestVIP, EdgeSteerWithdraw, "refused"), v(vipB, EdgeSteerWithdraw, "not_tls")),
+			announce,
+			[]string{
+				"addresses=192.0.2.10 verdict=withdraw reason=refused nodes=e1,e2 withdrawn=2 carrying=4",
+				"addresses=192.0.2.20 verdict=withdraw reason=not_tls nodes=e1,e2 withdrawn=2 carrying=4",
+			},
+			[]string{
+				"raised: address=192.0.2.10 verdict=withdraw reason=refused nodes=2/4 e1,e2",
+				"raised: address=192.0.2.20 verdict=withdraw reason=not_tls nodes=2/4 e1,e2",
+			},
+			[]string{"addresses=192.0.2.10 verdict=withdraw reason=refused", "addresses=192.0.2.20 verdict=withdraw reason=not_tls"},
+			[]string{"cleared: address=192.0.2.10 verdict=withdraw reason=refused", "cleared: address=192.0.2.20 verdict=withdraw reason=not_tls"},
+		},
+	} {
+		s, h, sw, logs, store := steerFixture(t, nodes...)
+		for _, n := range nodes {
+			s.edgePresence.pollStarted(n, "agent")
+		}
+		s.edgeSteer.started = time.Time{}
+		for _, n := range nodes {
+			rep := c.first
+			if n == "e3" || n == "e4" {
+				rep = c.second
+			}
+			steerPost(t, h, n, rep)
+		}
+		s.edgeSteer.mu.Lock()
+		started := s.edgeSteer.started
+		s.edgeSteer.mu.Unlock()
+		if s.edgeSteer.advice() != nil {
+			t.Fatalf("%s: judged inside the settle: %+v", c.name, s.edgeSteer.advice())
+		}
+		cfg := store.Get()
+		s.edgeSteerEvaluate(cfg, started.Add(31*time.Second))
+		if a := s.edgeSteer.advice(); len(a) != 2 {
+			t.Fatalf("%s: advice %+v, want two", c.name, a)
+		}
+		if w := logs.lines("level=WARN", "edge steering advice: most nodes"); !matches(w, c.warns) {
+			t.Errorf("%s: raised as Warn lines %q, want one per cause %q", c.name, w, c.warns)
+		}
+		if ev := details(sw.ofKind(EventSteerAdvice)); !slices.Equal(ev, c.raised) {
+			t.Errorf("%s: raised as events %q, want %q", c.name, ev, c.raised)
+		}
+		for _, n := range nodes {
+			steerPost(t, h, n, announce)
+		}
+		s.edgeSteerEvaluate(cfg, started.Add(91*time.Second))
+		if a := s.edgeSteer.advice(); a != nil {
+			t.Fatalf("%s: a minute unsupported: %+v, want both cleared", c.name, a)
+		}
+		if l := logs.lines("level=INFO", "edge steering advice cleared"); !matches(l, c.clearLines) {
+			t.Errorf("%s: cleared as Info lines %q, want one per cause %q", c.name, l, c.clearLines)
+		}
+		if ev := details(sw.ofKind(EventSteerAdvice)); len(ev) != 4 || !slices.Equal(ev[2:], c.clearEvent) {
+			t.Errorf("%s: events %q, want the two raised, then %q", c.name, ev, c.clearEvent)
+		}
+	}
+}
+
 // TestEdgeSteerAdviceSettleAndLiveness: after a brain start the witness
 // judges nothing until every configured node has reported and 30 s have
-// passed, or two minutes have; it counts alive nodes only, claims that still
+// passed, or two minutes have — or, for a fleet that states a longer report
+// interval, 30 s past the longest, and never before a node has reported, so
+// a slow fleet is judged whole; it counts alive nodes only, claims that still
 // stand only, and claims with steering on only; and the presence ticker
 // judges too.
 func TestEdgeSteerAdviceSettleAndLiveness(t *testing.T) {
@@ -923,6 +1098,67 @@ func TestEdgeSteerAdviceSettleAndLiveness(t *testing.T) {
 		t.Fatalf("at two minutes: %+v, want raised over e1 and e2 (their first reports still stand)", a)
 	}
 
+	// The same in a fleet that reports every 300 s: the settle waits 30 s
+	// past the longest interval a node states, not two minutes, and the
+	// first reports still stand when it ends.
+	slow := func(rep EdgeReport) EdgeReport {
+		rep.ReportIntervalSeconds = 300
+		return rep
+	}
+	s, h, logs, cfg = fresh("e1", "e2", "e3")
+	s.edgeSteer.started = time.Time{}
+	steerPost(t, h, "e1", slow(withdraw))
+	steerPost(t, h, "e2", slow(withdraw))
+	started = startedOf(s)
+	s.edgeSteerEvaluate(cfg, started.Add(edgeSteerSettleMax))
+	s.edgeSteerEvaluate(cfg, started.Add(329*time.Second))
+	if s.edgeSteer.advice() != nil || warns(logs) != 0 {
+		t.Fatalf("a 300-s fleet judged before 330 s with e3 never reported: %+v", s.edgeSteer.advice())
+	}
+	s.edgeSteerEvaluate(cfg, started.Add(330*time.Second))
+	if a := s.edgeSteer.advice(); len(a) != 1 || a[0].Carrying != 2 || warns(logs) != 1 {
+		t.Fatalf("at 330 s: %+v, want raised over e1 and e2 (their first reports stand 15 minutes)", a)
+	}
+	// An interval counts up to an hour.
+	s.edgeReports.put("e1", EdgeReport{ReportIntervalSeconds: 10 * 3600}, time.Now())
+	if s.edgeSteerSettled(cfg, time.Hour+29*time.Second) || !s.edgeSteerSettled(cfg, time.Hour+30*time.Second) {
+		t.Fatal("a 10-hour interval: the settle should end 30 s past an hour, while a node has not reported")
+	}
+
+	// A slow fleet is judged whole: the two nodes that withdraw report first,
+	// the three that announce after two minutes, before the settle ends, and
+	// at no instant is there advice.
+	s, _, logs, cfg = fresh("e1", "e2", "e3", "e4", "e5")
+	s.edgeSteer.started = time.Time{}
+	t0 := time.Now()
+	steerTimeline(s, cfg, t0, 400*time.Second, []steerAt{
+		{10 * time.Second, "e4", slow(withdraw)}, {20 * time.Second, "e5", slow(withdraw)},
+		{150 * time.Second, "e1", slow(announce)}, {160 * time.Second, "e2", slow(announce)}, {170 * time.Second, "e3", slow(announce)},
+	}, func(now time.Time) {
+		if a := s.edgeSteer.advice(); a != nil {
+			t.Fatalf("at %s: advice %+v, judged over part of a slow fleet", now.Sub(t0), a)
+		}
+	})
+	if warns(logs) != 0 {
+		t.Fatalf("a slow fleet's start: Warn lines %q", logs.lines("level=WARN"))
+	}
+	// The same when no node reports within two minutes of the start: the
+	// settle goes on until one has, and then waits by the interval it states.
+	s, _, logs, cfg = fresh("e1", "e2", "e3", "e4", "e5")
+	s.edgeSteer.started = time.Time{}
+	t0 = time.Now()
+	steerTimeline(s, cfg, t0, 400*time.Second, []steerAt{
+		{125 * time.Second, "e4", slow(withdraw)}, {130 * time.Second, "e5", slow(withdraw)},
+		{200 * time.Second, "e1", slow(announce)}, {210 * time.Second, "e2", slow(announce)}, {220 * time.Second, "e3", slow(announce)},
+	}, func(now time.Time) {
+		if a := s.edgeSteer.advice(); a != nil {
+			t.Fatalf("at %s: advice %+v, judged over part of a slow fleet that reported late", now.Sub(t0), a)
+		}
+	})
+	if warns(logs) != 0 {
+		t.Fatalf("a slow fleet's late start: Warn lines %q", logs.lines("level=WARN"))
+	}
+
 	// Every node has reported: settled 30 s after the first evaluation; then
 	// a node that stops polling stops counting, at the ticker's tick.
 	s, h, logs, cfg = fresh("e1", "e2", "e3")
@@ -961,8 +1197,7 @@ func TestEdgeSteerAdviceSettleAndLiveness(t *testing.T) {
 	now := time.Now()
 	r1, _ := s.edgeReports.entry("e1")
 	r2, _ := s.edgeReports.entry("e2")
-	if edgeSteerStatusOf(r1.report.Steering, r1.at, r1.gap, now.Add(61*time.Second)).Stale ||
-		!edgeSteerStatusOf(r2.report.Steering, r2.at, r2.gap, now.Add(61*time.Second)).Stale {
+	if edgeSteerStatusOf(r1, now.Add(61*time.Second)).Stale || !edgeSteerStatusOf(r2, now.Add(61*time.Second)).Stale {
 		t.Fatal("at 61 s e2's claim (a known gap) is stale and e1's (a first report) is not")
 	}
 	s.edgeSteerEvaluate(cfg, now.Add(61*time.Second))
@@ -990,6 +1225,194 @@ func TestEdgeSteerAdviceSettleAndLiveness(t *testing.T) {
 	}
 	if a := s.edgeSteer.advice(); len(a) != 1 || a[0].Carrying != 2 {
 		t.Fatalf("e3 off but listing the address: %+v, want carrying 2", a)
+	}
+}
+
+// TestEdgeSteerSlowFleet: a claim stands three of the report intervals its
+// node states, the first report after a brain start included, so a fleet
+// that reports every few minutes is judged whole. Five nodes, of which e4
+// and e5 withdraw and the rest announce — two of five, never advice: after a
+// brain restart, a fleet reporting every 300 s whose withdrawing nodes report
+// last raises none and no node reporting on schedule reads stale; and in a
+// fleet reporting every 120 s, a report a tenth of a second after a late one
+// (the node's ticker catching up) does not cut its node's claim short.
+func TestEdgeSteerSlowFleet(t *testing.T) {
+	nodes := []string{"e1", "e2", "e3", "e4", "e5"}
+	at := time.Now().UTC()
+	claimOf := func(node string, interval int) EdgeReport {
+		v := EdgeReportSteerVIP{Address: steerTestVIP, Verdict: EdgeSteerAnnounce, Reason: "ok", Since: at}
+		if node == "e4" || node == "e5" {
+			v.Verdict, v.Reason = EdgeSteerWithdraw, "refused"
+		}
+		rep := steerClaim(at, v)
+		rep.ReportIntervalSeconds = interval
+		return rep
+	}
+	// every is a node's report times: from first, every interval, to until.
+	every := func(first, interval, until time.Duration) []time.Duration {
+		var out []time.Duration
+		for d := first; d <= until; d += interval {
+			out = append(out, d)
+		}
+		return out
+	}
+	run := func(t *testing.T, restart bool, interval int, schedule map[string][]time.Duration) {
+		s, _, sw, logs, store := steerFixture(t, nodes...)
+		for _, n := range nodes {
+			s.edgePresence.pollStarted(n, "agent")
+		}
+		if restart {
+			s.edgeSteer.started = time.Time{}
+		}
+		var reports []steerAt
+		for _, n := range nodes {
+			for _, d := range schedule[n] {
+				reports = append(reports, steerAt{d, n, claimOf(n, interval)})
+			}
+		}
+		t0 := time.Now()
+		steerTimeline(s, store.Get(), t0, 900*time.Second, reports, func(now time.Time) {
+			if a := s.edgeSteer.advice(); a != nil {
+				t.Fatalf("at %s: advice %+v, though two of five nodes withdraw", now.Sub(t0), a)
+			}
+			for _, n := range nodes {
+				if e, ok := s.edgeReports.entry(n); ok && edgeSteerStatusOf(e, now).Stale {
+					t.Fatalf("at %s: %s reads stale %s after its last report, reporting every %d s", now.Sub(t0), n, now.Sub(e.at), interval)
+				}
+			}
+		})
+		if ev := sw.ofKind(EventSteerAdvice); len(ev) != 0 || len(logs.lines("level=WARN")) != 0 {
+			t.Fatalf("events %+v, Warn lines %q", ev, logs.lines("level=WARN"))
+		}
+	}
+	t.Run("a brain restart, every 300 s", func(t *testing.T) {
+		const p, end = 300 * time.Second, 900 * time.Second
+		run(t, true, 300, map[string][]time.Duration{
+			"e1": every(10*time.Second, p, end), "e2": every(20*time.Second, p, end), "e3": every(30*time.Second, p, end),
+			"e4": every(200*time.Second, p, end), "e5": every(210*time.Second, p, end),
+		})
+	})
+	t.Run("a catch-up report, every 120 s", func(t *testing.T) {
+		const p, end = 120 * time.Second, 900 * time.Second
+		// e1's report loop is held from its 360-s tick to 510 s: it posts
+		// then, and 0.1 s later for the tick that came due meanwhile.
+		late := append(every(0, p, 240*time.Second), 510*time.Second, 510*time.Second+100*time.Millisecond)
+		run(t, false, 120, map[string][]time.Duration{
+			"e1": append(late, every(600*time.Second, p, end)...),
+			"e2": every(time.Second, p, end), "e3": every(2*time.Second, p, end),
+			"e4": every(3*time.Second, p, end), "e5": every(4*time.Second, p, end),
+		})
+	})
+}
+
+// TestEdgeSteerAdviceBounded: the configuration bounds the advice, whatever
+// addresses the claims name. An agent token bound to no node reports as e1
+// and as e2 in turn, each report naming fresh addresses withdrawn, each for a
+// reason of its own, so that every advice is a Warn line and an event of its
+// own. The witness raises edgeSteerAdviceMax advice and no more — when there
+// is room for part of what the claims call for, the part first in address
+// order — so the Warn lines and the steer_advice events stop growing with the
+// posts, and one Warn line a minute at most says how much advice found no
+// room, each counted once while it waits. A minute on, the advice that lost
+// its support clears, and its room goes to the advice still waiting.
+func TestEdgeSteerAdviceBounded(t *testing.T) {
+	s, h, sw, logs, store := steerFixture(t, "e1", "e2")
+	cfg := store.Get()
+	if !slices.Contains(cfg.UnboundAgentTokens(), "agent") {
+		t.Fatalf("the fixture's agent token is bound to a node: unbound %v", cfg.UnboundAgentTokens())
+	}
+	s.edgePresence.pollStarted("e1", "agent")
+	s.edgePresence.pollStarted("e2", "agent")
+	const perClaim = config.MaxSteeringVIPs
+	limit := edgeSteerAdviceMax(cfg)
+	if limit != 4*perClaim {
+		t.Fatalf("the bound for two nodes is %d, want %d", limit, 4*perClaim)
+	}
+	at := time.Now().UTC()
+	// Round r names n addresses of its own, 10.0.r.i, sorted by their text.
+	addrs := func(r, n int) []string {
+		out := make([]string, n)
+		for i := range out {
+			out[i] = fmt.Sprintf("10.%d.%d.%d", r/256, r%256, i)
+		}
+		slices.Sort(out)
+		return out
+	}
+	// Each report states a 60-s interval: its claim stands three minutes,
+	// past the minute an unsupported advice takes to clear.
+	round := func(r, n int) EdgeReport {
+		var vs []EdgeReportSteerVIP
+		for i, a := range addrs(r, n) {
+			vs = append(vs, EdgeReportSteerVIP{Address: a, Verdict: EdgeSteerWithdraw, Reason: fmt.Sprintf("r%d-%d", r, i), Since: at})
+		}
+		rep := steerClaim(at, vs...)
+		rep.ReportIntervalSeconds = 60
+		return rep
+	}
+	held := func(want []string) bool {
+		var got []string
+		for _, a := range s.edgeSteer.advice() {
+			got = append(got, a.Address)
+		}
+		slices.Sort(want)
+		return slices.Equal(got, want)
+	}
+	raises := func() []string { return logs.lines("level=WARN", "edge steering advice: most nodes") }
+	waits := func() []string { return logs.lines("level=WARN", "edge steering advice not raised") }
+
+	// Round 0 names half a claim's addresses and rounds 1 to 3 a whole one
+	// each: 224 advice. Round 4 finds room for 32 of its 64; rounds 5 to 39
+	// find none.
+	const rounds = 40
+	for r := range rounds {
+		n := perClaim
+		if r == 0 {
+			n = perClaim / 2
+		}
+		steerPost(t, h, "e1", round(r, n))
+		steerPost(t, h, "e2", round(r, n))
+		if got := len(s.edgeSteer.advice()); got > limit {
+			t.Fatalf("round %d: %d advice held, over the bound %d", r, got, limit)
+		}
+	}
+	want := addrs(0, perClaim/2)
+	for r := 1; r <= 3; r++ {
+		want = append(want, addrs(r, perClaim)...)
+	}
+	want = append(want, addrs(4, perClaim)[:perClaim/2]...)
+	if !held(want) {
+		t.Fatalf("after %d rounds: %d advice held, want rounds 0 to 3 and the first half of round 4 by address", rounds, len(s.edgeSteer.advice()))
+	}
+	if n, ev := len(raises()), len(sw.ofKind(EventSteerAdvice)); n != limit || ev != limit {
+		t.Fatalf("after %d rounds: %d Warn lines, %d events; want %d of each, one per advice raised", rounds, n, ev, limit)
+	}
+	w := waits()
+	if len(w) != 1 || !strings.Contains(w[0], fmt.Sprintf("not_raised=%d held=%d max=%d", perClaim/2, limit, limit)) {
+		t.Fatalf("the not-raised Warn lines: %q, want one, for the half of round 4 without room", w)
+	}
+	// The presence ticker judges the last round again: still waiting, and not
+	// counted again.
+	s.edgeSteerEvaluate(cfg, time.Now())
+	s.edgeSteerEvaluate(cfg, time.Now())
+	if len(waits()) != 1 || len(raises()) != limit {
+		t.Fatalf("within the minute: Warn lines %q", logs.lines("level=WARN"))
+	}
+
+	// A minute on: the advice that lost its support clears, and the last
+	// round's, which the claims still call for, takes the room.
+	s.edgeSteerEvaluate(cfg, time.Now().Add(61*time.Second))
+	if !held(addrs(rounds-1, perClaim)) {
+		t.Fatalf("a minute on: %d advice held, want the last round's %d", len(s.edgeSteer.advice()), perClaim)
+	}
+	if n := len(logs.lines("level=INFO", "edge steering advice cleared")); n != limit {
+		t.Fatalf("a minute on: %d cleared lines, want %d", n, limit)
+	}
+	if n, ev := len(raises()), len(sw.ofKind(EventSteerAdvice)); n != limit+perClaim || ev != 2*limit+perClaim {
+		t.Fatalf("a minute on: %d raised lines, %d events; want %d and %d", n, ev, limit+perClaim, 2*limit+perClaim)
+	}
+	waited := (rounds - 5) * perClaim // rounds 5 to 39, each once
+	if w := waits(); len(w) != 2 || !strings.Contains(w[1], fmt.Sprintf("not_raised=%d held=%d max=%d", waited, perClaim, limit)) {
+		t.Fatalf("a minute on, the not-raised Warn lines: %q, want a second for %d advice", w, waited)
 	}
 }
 

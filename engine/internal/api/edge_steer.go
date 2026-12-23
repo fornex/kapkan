@@ -21,10 +21,12 @@ package api
 // steers: nothing here bans, routes, audits or touches the zone document, and
 // edge_steer_gate_test.go pins that no write route and no document builder
 // reaches what is read here. A claim is a node's word: the brain reads at
-// most config.MaxSteeringVIPs of its addresses, and a fault while judging
-// one is logged, never fatal.
+// most config.MaxSteeringVIPs of its addresses, holds at most
+// edgeSteerAdviceMax advice whatever addresses the claims name, and a fault
+// while judging one is logged, never fatal.
 
 import (
+	"cmp"
 	"fmt"
 	"net/netip"
 	"runtime/debug"
@@ -49,18 +51,28 @@ const (
 	// from its first evaluation the witness judges nothing until every
 	// configured node has reported to this brain and edgeSteerSettle has
 	// passed — every live node has polled again by then — or, while a node
-	// never reports, until edgeSteerSettleMax has.
+	// never reports, until edgeSteerSettleMax has, or edgeSteerSettle past
+	// the longest report interval a node states when that is later, so a
+	// fleet that reports every few minutes is judged whole; never before
+	// some node has reported (edgeSteerSettled).
 	edgeSteerSettle    = 30 * time.Second
 	edgeSteerSettleMax = 2 * time.Minute
 	// edgeSteerClaimFresh is the least time a claim stands once the brain has
-	// it (steerClaimStands). A claim past its time is stale: the inventory
+	// it (steerClaimBound). A claim past its time is stale: the inventory
 	// says so, and the advice counts it as it counts a lost node's — not at
 	// all.
 	edgeSteerClaimFresh = time.Minute
+	// edgeSteerIntervalMax bounds the report interval the witness takes from
+	// a report (steerInterval): a claim stands at most three of it, and the
+	// settle waits at most edgeSteerSettle past it.
+	edgeSteerIntervalMax = time.Hour
 	// edgeSteerClearAfter is how long an advice goes unsupported before it
 	// clears: a node flapping around the threshold neither clears it nor
 	// raises it again.
 	edgeSteerClearAfter = time.Minute
+	// edgeSteerNotRaisedEvery is how often at most the witness logs the
+	// advice it found no room for (edgeSteerAdviceMax).
+	edgeSteerNotRaisedEvery = time.Minute
 	// edgeSteerReasonMax bounds a claim's reason where the advice keys, logs
 	// and shows it.
 	edgeSteerReasonMax = 64
@@ -75,8 +87,16 @@ type edgeSteerWitness struct {
 	// late judges that instant, never an earlier one.
 	started, last time.Time
 	settled       bool
-	// raised is the advice in force.
+	// raised is the advice in force, at most edgeSteerAdviceMax of it.
 	raised map[edgeSteerKey]edgeSteerRaised
+	// waiting is the advice the last evaluation found no room for: part of
+	// what one evaluation's claims call for, which the configuration bounds
+	// (steerAdviceOf). notRaised counts the advice that found no room since
+	// the last Warn line that said so, each once while it waits; notRaisedAt
+	// is when that line was written.
+	waiting     map[edgeSteerKey]bool
+	notRaised   int
+	notRaisedAt time.Time
 	// failed is set by the first evaluation that panicked, which is logged.
 	failed atomic.Bool
 }
@@ -108,26 +128,49 @@ func steerVIPs(rs *EdgeReportSteering) ([]EdgeReportSteerVIP, int) {
 	return rs.VIPs[:config.MaxSteeringVIPs], len(rs.VIPs) - config.MaxSteeringVIPs
 }
 
-// steerClaimStands reports whether a claim the brain received at at still
-// stands at now: for edgeSteerClaimFresh, or for three of its node's report
-// gaps (gap: between its last two reports on this brain) when the node
-// reports less often. A node's first report here has no gap yet and stands
-// edgeSteerSettleMax.
-func steerClaimStands(at time.Time, gap time.Duration, now time.Time) bool {
-	bound := max(edgeSteerClaimFresh, 3*gap)
-	if gap <= 0 {
-		bound = edgeSteerSettleMax
+// steerInterval is the report interval a report states, at most
+// edgeSteerIntervalMax; zero when it states none, as a node older than E7.4
+// does, or one that is not positive.
+func steerInterval(seconds int) time.Duration {
+	if seconds <= 0 {
+		return 0
 	}
-	return now.Sub(at) <= bound
+	return time.Duration(min(seconds, int(edgeSteerIntervalMax/time.Second))) * time.Second
 }
 
-// edgeSteerStatusOf is the inventory's reading of a claim the brain received
-// at at, gap after the one before, read at now: nil without a claim. Unread
-// ages each read against the claim's own at, both on the node's clock, so a
-// node whose clock is off is judged as fairly as any; the reading's instants
-// are moved onto the brain's clock by the node's offset at at (zero when the
-// claim has no at to measure it by).
-func edgeSteerStatusOf(rs *EdgeReportSteering, at time.Time, gap time.Duration, now time.Time) *EdgeSteerStatus {
+// steerClaimBound is how long the claim in a node's stored report stands
+// once the brain has it: three of the report intervals the report states,
+// and at least edgeSteerClaimFresh — the node's first report on this brain
+// included, so a fleet that reports every few minutes is judged whole after
+// a brain start, and a catch-up report straight after a late one does not
+// cut its claim short. A report that states no interval goes by the gap
+// before it on this brain instead: three of it, and at least
+// edgeSteerClaimFresh; the node's first report here has no gap yet and
+// stands edgeSteerSettleMax.
+func steerClaimBound(e storedEdgeReport) time.Duration {
+	if iv := steerInterval(e.report.ReportIntervalSeconds); iv > 0 {
+		return max(edgeSteerClaimFresh, 3*iv)
+	}
+	if e.gap <= 0 {
+		return edgeSteerSettleMax
+	}
+	return max(edgeSteerClaimFresh, 3*e.gap)
+}
+
+// steerClaimStands reports whether the claim in a node's stored report still
+// stands at now (steerClaimBound).
+func steerClaimStands(e storedEdgeReport, now time.Time) bool {
+	return now.Sub(e.at) <= steerClaimBound(e)
+}
+
+// edgeSteerStatusOf is the inventory's reading of the claim in a node's
+// stored report, read at now: nil without a claim. Unread ages each read
+// against the claim's own at, both on the node's clock, so a node whose
+// clock is off is judged as fairly as any; the reading's instants are moved
+// onto the brain's clock by the node's offset when the brain received the
+// report (zero when the claim has no at to measure it by).
+func edgeSteerStatusOf(e storedEdgeReport, now time.Time) *EdgeSteerStatus {
+	rs, at := e.report.Steering, e.at
 	if rs == nil {
 		return nil
 	}
@@ -135,7 +178,7 @@ func edgeSteerStatusOf(rs *EdgeReportSteering, at time.Time, gap time.Duration, 
 	if !rs.Enabled {
 		return st
 	}
-	st.Stale = !steerClaimStands(at, gap, now)
+	st.Stale = !steerClaimStands(e, now)
 	onBrain := func(t time.Time) time.Time {
 		if t.IsZero() || rs.At.IsZero() {
 			return time.Time{}
@@ -253,7 +296,9 @@ func steerReason(r string) string {
 // steerAdviceOf is the advice the claims call for, Since unset: per address,
 // the nodes whose claim lists it (n), and per verdict and reason among
 // withdraw and drain the nodes asking it (k); advice where k >= max(2,
-// ceil(n/2)). One node is never a common cause.
+// ceil(n/2)). One node is never a common cause, and a claim names at most
+// config.MaxSteeringVIPs addresses, so the claims call for at most
+// config.MaxSteeringVIPs advice per two of them.
 func steerAdviceOf(claims []edgeSteerClaim) map[edgeSteerKey]EdgeSteerAdvice {
 	carrying := make(map[string]int)
 	asking := make(map[edgeSteerKey][]string)
@@ -286,31 +331,58 @@ func steerAdviceOf(claims []edgeSteerClaim) map[edgeSteerKey]EdgeSteerAdvice {
 }
 
 // edgeSteerSettled reports whether the settle is over waited after the
-// witness's first evaluation.
+// witness's first evaluation: every configured node has reported to this
+// brain and edgeSteerSettle has passed, or, once one has, edgeSteerSettleMax
+// has, or edgeSteerSettle past the longest report interval a configured node
+// states when that is later. While no node has reported there is nothing to
+// judge and no interval to wait by, so the settle goes on: a fleet that
+// reports every few minutes, none of it within edgeSteerSettleMax of a brain
+// start, is still judged whole.
 func (s *Server) edgeSteerSettled(cfg *config.Config, waited time.Duration) bool {
-	if waited >= edgeSteerSettleMax {
-		return true
-	}
 	if waited < edgeSteerSettle {
 		return false
 	}
+	reported, heard, longest := true, false, time.Duration(0)
 	if cfg.Edge != nil {
 		for i := range cfg.Edge.Nodes {
-			if _, ok := s.edgeReports.entry(cfg.Edge.Nodes[i].Name); !ok {
-				return false
+			e, ok := s.edgeReports.entry(cfg.Edge.Nodes[i].Name)
+			if !ok {
+				reported = false
+				continue
 			}
+			heard = true
+			longest = max(longest, steerInterval(e.report.ReportIntervalSeconds))
 		}
 	}
-	return true
+	return reported || (heard && waited >= max(edgeSteerSettleMax, edgeSteerSettle+longest))
+}
+
+// edgeSteerAdviceMax is the most advice the witness holds at once: twice
+// config.MaxSteeringVIPs per configured edge node, counting at least two
+// nodes. The claims call for a quarter of it at most (steerAdviceOf); the
+// rest is room for the advice that has lost its support and stays its
+// minute. Whatever addresses the claims name — a node's word, or that of an
+// agent token in the wrong hands — the witness raises no more advice than
+// this before older advice clears.
+func edgeSteerAdviceMax(cfg *config.Config) int {
+	n := 0
+	if cfg.Edge != nil {
+		n = len(cfg.Edge.Nodes)
+	}
+	return 2 * config.MaxSteeringVIPs * max(2, n)
 }
 
 // edgeSteerEvaluate judges the advice at now over every configured node that
 // is alive (a poll parked, or seen within stale_after) and whose last report
-// carries steering on in a claim that still stands. It logs and records each
-// advice raised or cleared once, before it lets go of the witness's lock, so
-// no two evaluations write their lines out of order. A fault in it is logged
-// once and never reaches the caller: the presence ticker evaluates claims
-// the nodes wrote.
+// carries steering on in a claim that still stands. The advice in force goes
+// first: kept while the claims support it, cleared a minute after they stop.
+// Then the advice the claims newly call for is raised in address order while
+// the witness holds less than edgeSteerAdviceMax; the rest waits for room,
+// and a Warn line says how much, at most once a minute. It logs and records
+// each advice raised or cleared once, before it lets go of the witness's
+// lock, so no two evaluations write their lines out of order. A fault in it
+// is logged once and never reaches the caller: the presence ticker evaluates
+// claims the nodes wrote.
 func (s *Server) edgeSteerEvaluate(cfg *config.Config, now time.Time) {
 	w := &s.edgeSteer
 	defer func() {
@@ -344,7 +416,7 @@ func (s *Server) edgeSteerEvaluate(cfg *config.Config, now time.Time) {
 				continue
 			}
 			e, ok := s.edgeReports.entry(name)
-			if !ok || e.report.Steering == nil || !e.report.Steering.Enabled || !steerClaimStands(e.at, e.gap, now) {
+			if !ok || e.report.Steering == nil || !e.report.Steering.Enabled || !steerClaimStands(e, now) {
 				continue
 			}
 			claims = append(claims, edgeSteerClaim{node: name, steering: e.report.Steering})
@@ -354,18 +426,13 @@ func (s *Server) edgeSteerEvaluate(cfg *config.Config, now time.Time) {
 	if w.raised == nil {
 		w.raised = make(map[edgeSteerKey]edgeSteerRaised)
 	}
+	// The advice in force first, so the room an advice that clears leaves is
+	// there for the new.
 	var raised, cleared []EdgeSteerAdvice
-	for k, a := range cur {
-		if r, ok := w.raised[k]; ok {
-			a.Since = r.advice.Since
-		} else {
-			a.Since = now.UTC()
-			raised = append(raised, a)
-		}
-		w.raised[k] = edgeSteerRaised{advice: a}
-	}
 	for k, r := range w.raised {
-		if _, ok := cur[k]; ok {
+		if a, ok := cur[k]; ok {
+			a.Since = r.advice.Since
+			w.raised[k] = edgeSteerRaised{advice: a}
 			continue
 		}
 		switch {
@@ -377,7 +444,43 @@ func (s *Server) edgeSteerEvaluate(cfg *config.Config, now time.Time) {
 			cleared = append(cleared, r.advice)
 		}
 	}
+	// Then the new advice, in address order, so which of it the room takes
+	// never depends on a map's order.
+	var fresh []edgeSteerKey
+	for k := range cur {
+		if _, ok := w.raised[k]; !ok {
+			fresh = append(fresh, k)
+		}
+	}
+	slices.SortFunc(fresh, func(a, b edgeSteerKey) int {
+		return cmp.Or(strings.Compare(a.address, b.address), strings.Compare(a.verdict, b.verdict), strings.Compare(a.reason, b.reason))
+	})
+	limit := edgeSteerAdviceMax(cfg)
+	var waiting map[edgeSteerKey]bool
+	for _, k := range fresh {
+		if len(w.raised) < limit {
+			a := cur[k]
+			a.Since = now.UTC()
+			w.raised[k] = edgeSteerRaised{advice: a}
+			raised = append(raised, a)
+			continue
+		}
+		// No room: the advice waits, counted once while it does.
+		if !w.waiting[k] {
+			w.notRaised++
+		}
+		if waiting == nil {
+			waiting = make(map[edgeSteerKey]bool)
+		}
+		waiting[k] = true
+	}
+	w.waiting = waiting
 	s.edgeSteerWrite(now, raised, cleared)
+	if w.notRaised > 0 && (w.notRaisedAt.IsZero() || now.Sub(w.notRaisedAt) >= edgeSteerNotRaisedEvery) {
+		s.log.Warn("edge steering advice not raised: the witness holds the most advice edge.nodes allows and raises more only as older advice clears; claims that change this fast may come from an agent token in the wrong hands (at most one line a minute; not_raised counts since the previous one)",
+			"not_raised", w.notRaised, "held", len(w.raised), "max", limit)
+		w.notRaised, w.notRaisedAt = 0, now
+	}
 }
 
 // edgeSteerWrite logs and records the advice raised and cleared at now: one

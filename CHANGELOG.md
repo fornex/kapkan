@@ -33,8 +33,8 @@ security-relevant.
   `-consumer` is given, so a monitor reading `/steer` under another name never passes for your speaker. Empty
   (the default) is the shipped bird2 consumer, `kapkan-steer-bird`. A speaker driven through `kapkan edge -steer`
   (ExaBGP, keepalived) sets it to the name it passes with `-consumer`, or to `kapkan-edge-steer` without one;
-  until it does, the brain's inventory shows its verdicts as never read. Install the new binary before you add
-  the key: an older one refuses it.
+  until it does, the brain's inventory shows its verdicts as never read, and `-wait` fails at its bound, naming
+  the reads it ignored. Install the new binary before you add the key: an older one refuses it.
 
 ### Security
 
@@ -66,7 +66,8 @@ security-relevant.
   address gone from the kernel, a non-TLS answer or a drain withdraws: nothing the brain sends
   can. `kapkan edge -s drain|undrain|reset-holddown [-vip A] [-reason R] [-wait [-consumer NAME]]
   [-force]` drains the node or one address without the daemon, and `-wait` returns once your
-  consumer has read the new verdict; a node without `state_dir/steering/state.json` starts drained
+  speaker's consumer has read the new verdict (its name: `-consumer`, else `steering.consumer`,
+  else `kapkan-steer-bird`); a node without `state_dir/steering/state.json` starts drained
   (`new_node`) until every zone answers with its certificate, and `-s undrain -force` brings up
   the first node of a new address. `/healthz` gains a `steering` object, `-check` prints a live
   evaluation, and four metrics arrive (`kapkan_edge_steer_verdict`,
@@ -74,10 +75,13 @@ security-relevant.
   `kapkan_edge_steer_reads_total`). Off by default; it needs `status_listen` and refuses
   `omit_catch_all`.
 - **edge: the brain witnesses steering and never acts on it.** A node's report now says what it asks its own BGP
-  speaker to do with each steered address, and when that speaker last read it; the block is never cut to fit.
-  `GET /api/v1/edge/nodes` shows it per node as `steering.requested` (what the node requests, never what a router
-  carries), lists in `steering.unread` each address its speaker had not read for 30 s, and marks `stale` a claim
-  the brain has not had fresh for a minute. New edge events: `steer_changed`, one per verdict change (one for the
+  speaker to do with each steered address, when that speaker last read it, and how often the node reports
+  (`report_interval_seconds`); the steering block is never cut to fit. `GET /api/v1/edge/nodes` shows it per node
+  as `steering.requested` (what the node requests, never what a router carries), lists in `steering.unread` each
+  address its speaker had not read for 30 s, and marks `stale` a claim older than three of the report intervals
+  its node states, or than a minute when that is longer (an interval counts up to an hour; a report that states
+  none goes by the gap since its node's previous report instead, and stands two minutes when it is the node's
+  first since the brain started). New edge events: `steer_changed`, one per verdict change (one for the
   addresses that changed alike in one report), and `steer_advice`, raised when at least two, and at least half,
   of the alive nodes steering one address ask to take it out for one reason, and cleared a minute after that
   stops. The advice is also in `steer_advice`, a warning in the brain's log and a banner in the console's Sites →

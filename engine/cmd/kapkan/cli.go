@@ -54,11 +54,9 @@ const (
 	exitUsage = 2
 	// exitNotEnforcing: `dataplane status` found a data plane that is not
 	// filtering, with nothing broken about it — never started, stopped, or
-	// detached. A state, not a fault. With `kapkan edge -s … -wait`, the new
-	// verdict of at least one waited target was read only by consumers in dry
-	// mode, or, without the speaker's name, read live only beside a consumer
-	// reading it in dry mode, which -wait cannot tell from the speaker: -wait
-	// cannot confirm that anything enforces it there.
+	// detached. A state, not a fault. With `kapkan edge -s … -wait`, the
+	// speaker's consumer read the new verdict of at least one waited target
+	// only in dry mode: -wait cannot confirm that anything enforces it there.
 	exitNotEnforcing = 10
 	// exitNeedsAttention: `dataplane status` found something a human has to fix
 	// before the data plane can work: no bpffs, a torn pin set, a schema skew.

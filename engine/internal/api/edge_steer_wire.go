@@ -99,8 +99,13 @@ type EdgeReportSteerConsumer struct {
 type EdgeSteerStatus struct {
 	Enabled bool `json:"enabled"`
 	// Stale is set when the claim no longer stands: the brain received it
-	// longer ago than a minute, or than three of the node's own report gaps.
-	// The advice does not count a stale claim.
+	// longer ago than three of the report intervals the report states
+	// (report_interval_seconds, counted up to an hour), or than a minute when
+	// that is longer — the node's first report on this brain included. A
+	// report that states no interval goes by the gap since the node's
+	// previous report on this brain instead: three of it, or a minute when
+	// that is longer, and two minutes for the node's first report here. The
+	// advice does not count a stale claim.
 	Stale bool `json:"stale,omitempty"`
 	// Requested is what the node asks its own speaker to do with each address
 	// — never what any router carries: Kapkan reads no routing table.

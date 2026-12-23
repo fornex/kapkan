@@ -26,9 +26,12 @@ const (
 	SteerConsumerCLI = "kapkan-edge-steer"
 )
 
-// steerSpeaker is the reader name whose reads the report counts:
-// steering.consumer when set, else the shipped consumer's.
-func steerSpeaker(consumer string) string {
+// SteerSpeaker is the speaker's reader name: steering.consumer when set,
+// else the shipped consumer's. The report counts that name's reads alone,
+// and `kapkan edge -s drain|undrain -wait` waits for its read unless
+// -consumer names another: one rule, so the two never disagree on whose read
+// is the speaker's.
+func SteerSpeaker(consumer string) string {
 	if consumer != "" {
 		return consumer
 	}

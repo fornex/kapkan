@@ -844,6 +844,9 @@ func (n *Node) buildReport() api.EdgeReport {
 		Version:   buildinfo.Version(),
 		DryRun:    n.opt.DryRun,
 		ZonesETag: n.renderedETag,
+		// The brain ages the steering claim by the node's cadence; rounded up,
+		// so an interval under a second (tests) states one.
+		ReportIntervalSeconds: int((n.opt.ReportInterval + time.Second - 1) / time.Second),
 		Terminator: &api.EdgeReportTerminator{
 			Kind: n.term.Kind, Version: n.term.Version,
 			Generation: n.last.Generation, TestOK: n.last.TestOK, TestError: n.last.TestError,
@@ -855,7 +858,7 @@ func (n *Node) buildReport() api.EdgeReport {
 	n.mu.Unlock()
 	// Steering's block, from the sampler's own snapshot: SteeringStatus takes
 	// its readers' lock only, never n.mu.
-	rep.Steering = steerReportOf(n.SteeringStatus(), steerSpeaker(n.opt.Steering.Consumer), time.Now())
+	rep.Steering = steerReportOf(n.SteeringStatus(), SteerSpeaker(n.opt.Steering.Consumer), time.Now())
 	if n.certs != nil {
 		for _, c := range n.certs.Inventory() {
 			rep.Certs = append(rep.Certs, api.EdgeReportCert{Zone: c.Zone, NotAfter: c.NotAfter, Issuer: c.Issuer})

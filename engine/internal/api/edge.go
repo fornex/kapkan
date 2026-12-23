@@ -434,6 +434,11 @@ type EdgeReport struct {
 	// asks its own BGP speaker to do with each steered address. Never cut to
 	// fit the body limit, never read to decide anything.
 	Steering *EdgeReportSteering `json:"steering,omitempty"`
+	// ReportIntervalSeconds is the node's report cadence
+	// (controller.report_interval_seconds, rounded up to whole seconds): the
+	// steering witness lets the node's claim stand three of it
+	// (edge_steer.go). Absent from a node older than E7.4.
+	ReportIntervalSeconds int `json:"report_interval_seconds,omitempty"`
 }
 
 // The report's zone-level challenge mode, as the zones file (or the brain)
@@ -613,7 +618,8 @@ type storedEdgeReport struct {
 	at     time.Time
 	// gap is how long after the node's previous report on this brain this
 	// one came: its cadence as the brain sees it, zero for its first. The
-	// steering witness ages a claim by it (edge_steer.go).
+	// steering witness ages a claim by it when the report states no interval
+	// (edge_steer.go).
 	gap time.Duration
 }
 
@@ -790,7 +796,11 @@ type EdgeNodesDoc struct {
 	UnboundAgentTokens []string `json:"unbound_agent_tokens,omitempty"`
 	// SteerAdvice is the common-cause advice in force (E7.4), sorted by
 	// address, verdict and reason; empty after a brain start until every
-	// node has reported and 30 s have passed, or 2 minutes have.
+	// node has reported and 30 s have passed, or, while a node has not,
+	// until 2 minutes have or 30 s past the longest report interval a node
+	// states (at most an hour), whichever is later. At most 128 per
+	// configured node, and 256 for fewer than two: past that, new advice is
+	// not raised until older advice clears.
 	SteerAdvice []EdgeSteerAdvice `json:"steer_advice,omitempty"`
 	// SteerUnreadAfterSeconds is the reading behind nodes[].steering.unread.
 	SteerUnreadAfterSeconds int `json:"steer_unread_after_seconds"`
@@ -870,7 +880,7 @@ func (s *Server) handleEdgeNodes(w http.ResponseWriter, r *http.Request) {
 				rr := e.report
 				ns.Report = &rr
 				ns.ReportedAt = e.at.UTC().Format(time.RFC3339)
-				ns.Steering = edgeSteerStatusOf(e.report.Steering, e.at, e.gap, now)
+				ns.Steering = edgeSteerStatusOf(e, now)
 			}
 			doc.Nodes = append(doc.Nodes, ns)
 		}
