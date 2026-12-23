@@ -20,12 +20,48 @@ type releaseConfig struct {
 		Files []shippedFile `yaml:"files"`
 	} `yaml:"archives"`
 	NFPMs []struct {
-		ID       string        `yaml:"id"`
-		Formats  []string      `yaml:"formats"`
-		Contents []shippedFile `yaml:"contents"`
-		// Scripts are the maintainer scripts, by hook (postinstall, …).
-		Scripts map[string]string `yaml:"scripts"`
+		ID         string   `yaml:"id"`
+		Formats    []string `yaml:"formats"`
+		nfpmLayout `yaml:",inline"`
+		// Overrides replace parts of the layout in one format's package, by
+		// format.
+		Overrides map[string]nfpmLayout `yaml:"overrides"`
 	} `yaml:"nfpms"`
+}
+
+// nfpmLayout is what an nfpm entry takes from the repository for its
+// packages: in every format, or under overrides in one.
+type nfpmLayout struct {
+	Contents []shippedFile `yaml:"contents"`
+	// Scripts are the maintainer scripts, by hook (postinstall, …).
+	Scripts map[string]string `yaml:"scripts"`
+	// Deb, RPM, APK and Archlinux add a format's own maintainer files: deb's
+	// rules, templates and config, rpm's pretrans and posttrans, apk's and
+	// archlinux's preupgrade and postupgrade.
+	Deb       nfpmFormat `yaml:"deb"`
+	RPM       nfpmFormat `yaml:"rpm"`
+	APK       nfpmFormat `yaml:"apk"`
+	Archlinux nfpmFormat `yaml:"archlinux"`
+}
+
+// nfpmFormat is one format's section of an nfpm entry, read for its scripts.
+type nfpmFormat struct {
+	Scripts map[string]string `yaml:"scripts"`
+}
+
+// sources is every path the layout ships from: its contents' sources, its
+// scripts and each format's own.
+func (l nfpmLayout) sources() []string {
+	var srcs []string
+	for _, c := range l.Contents {
+		srcs = append(srcs, c.Src)
+	}
+	for _, scripts := range []map[string]string{l.Scripts, l.Deb.Scripts, l.RPM.Scripts, l.APK.Scripts, l.Archlinux.Scripts} {
+		for _, s := range scripts {
+			srcs = append(srcs, s)
+		}
+	}
+	return srcs
 }
 
 // shippedFile is an archive file or a package's content: Src as goreleaser
@@ -137,7 +173,9 @@ func TestReleaseShipsTheUnitsAndTheEdgeExample(t *testing.T) {
 // Every shell script a release ships runs as root on an operator's box, and
 // CI's shellcheck job lints them by name: a script added to a release and not
 // to that job would ship unlinted. The job's image is pinned, so a newer
-// shellcheck's checks arrive as a deliberate bump.
+// shellcheck's checks arrive as a deliberate bump. A script ships as an
+// archive's file, or as a package's content or maintainer script, a format's
+// own and an override's included; every one of them is read here.
 func TestShellcheckCoversShippedScripts(t *testing.T) {
 	root := filepath.Join("..", "..", "..")
 	rc := readReleaseConfig(t, root)
@@ -173,6 +211,12 @@ func TestShellcheckCoversShippedScripts(t *testing.T) {
 		if src == "" {
 			return
 		}
+		// goreleaser's ** spans directories; filepath.Glob reads it as *,
+		// within one, and would leave files out without a word.
+		if strings.Contains(src, "**") {
+			t.Errorf("%s ships, and this test cannot expand its ** as goreleaser does: name the files", src)
+			return
+		}
 		matches, err := filepath.Glob(filepath.Join(root, src))
 		if err != nil || len(matches) == 0 {
 			t.Errorf("%s ships, and the checkout has no such file (%v)", src, err)
@@ -199,11 +243,13 @@ func TestShellcheckCoversShippedScripts(t *testing.T) {
 		}
 	}
 	for _, p := range rc.NFPMs {
-		for _, c := range p.Contents {
-			shipped(c.Src)
+		for _, src := range p.sources() {
+			shipped(src)
 		}
-		for _, s := range p.Scripts {
-			scripts = append(scripts, s)
+		for _, o := range p.Overrides {
+			for _, src := range o.sources() {
+				shipped(src)
+			}
 		}
 	}
 	slices.Sort(scripts)

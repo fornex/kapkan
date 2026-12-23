@@ -72,13 +72,15 @@ security-relevant.
   and drives the bird protocol mapped to it: `200` runs `birdc enable`, `503` runs `birdc disable`, and
   anything else, no answer included, changes nothing. A definite answer is applied again every period,
   so a restarted or reconfigured bird gets its state back at the next one, and an answer that names
-  another address holds. When nothing listens on the box's `:443` three periods in a row (the loopback
-  probe refused and the kernel's TCP tables listing no `:443` listener), it disables every mapped
-  protocol whatever `kapkan edge` says. `DRY=1`, the default, runs no `birdc` and logs `would_announce`
-  and `would_withdraw`; `kapkan edge -s drain -wait -consumer kapkan-steer-bird` returns once it has
-  read the drain, and the disable follows in the same period. bird2 2.0.8 or later. Releases carry the
-  three files in `deploy/`; a package puts the script in `/usr/local/bin` and the other two in
-  `/usr/share/kapkan/`.
+  another address holds. As `status_listen`'s port is unprivileged, and any local user could bind it
+  while `kapkan edge` is stopped, it acts only while a listener owned by root holds that port, as
+  `kapkan-edge.service` runs `kapkan edge`; otherwise every address holds. When nothing listens on
+  the box's `:443` three periods in a row (the loopback probe refused and the kernel's TCP tables
+  listing no `:443` listener), it disables every mapped protocol whatever `kapkan edge` says. `DRY=1`,
+  the default, runs no `birdc` and logs `would_announce` and `would_withdraw`;
+  `kapkan edge -s drain -wait -consumer kapkan-steer-bird` returns once it has read the drain, and the
+  disable follows in the same period. bird2 2.0.8 or later. Releases carry the three files in
+  `deploy/`; a package puts the script in `/usr/local/bin` and the other two in `/usr/share/kapkan/`.
 
 ## [1.10.0] - 2026-12-15
 

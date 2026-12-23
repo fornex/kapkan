@@ -41,9 +41,10 @@ ProtectKernelTunables=true
 # AF_UNIX: birdc. AF_INET, AF_INET6: kapkan edge's status listener and the
 # :443 probe, both on this box (never PrivateNetwork=: in a namespace of its
 # own nothing listens on :443, and the safety would withdraw every address).
-# No AF_NETLINK, as for kapkan-edge.service: the safety reads the listeners
-# from /proc/net/tcp and tcp6 (and never ProcSubset=pid, which hides them, so
-# the safety would hold forever).
+# No AF_NETLINK, as for kapkan-edge.service: the safety, and the look at who
+# holds status_listen's port, read the listeners from /proc/net/tcp and tcp6
+# (and never ProcSubset=pid, which hides them, so the safety would hold
+# forever, and so would every address).
 RestrictAddressFamilies=AF_UNIX AF_INET AF_INET6
 RestrictNamespaces=true
 LockPersonality=true

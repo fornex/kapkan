@@ -18,6 +18,11 @@
 # definite announce. bird's `configure` (systemctl reload bird) puts such a
 # protocol back down as well, and during a hold it stays down.
 #
+# status_listen's port is unprivileged, and while kapkan edge is stopped any
+# local user could bind it and answer. So it acts on an answer only while a
+# socket owned by root listens on that port, as kapkan-edge.service runs
+# kapkan edge; otherwise every address holds, and one line says why.
+#
 # Its own safety, whatever kapkan edge says: when nothing listens on this
 # box's :443 three periods in a row (the loopback probe refused, and the
 # kernel's TCP tables listing no :443 listener), it disables every protocol
@@ -27,7 +32,8 @@
 # kapkan edge records who read a verdict, and `kapkan edge -s drain -wait
 # -consumer kapkan-steer-bird` counts those reads. So an address is read as
 # kapkan-steer-bird only once kapkan edge has named it as STEER_MAP writes
-# it, and anonymously until then.
+# it, and while root held status_listen's port at the last look; it is read
+# anonymously otherwise.
 #
 # Watch first: unless DRY=0 it runs no birdc at all and logs would_announce
 # and would_withdraw instead. Configuration: /etc/kapkan/steer.env (see
@@ -52,30 +58,48 @@ die() {
 	exit 78
 }
 # clean TEXT: the last line of text from bird, grep or status_listen, fit for
-# a log field: no control characters, no double quotes, at most 160 bytes.
-clean() { printf '%s\n' "$1" | sed -n '$s/\\"/"/g;$p' | tr -d '\000-\037\177' | tr '"' "'" | cut -c1-160; }
+# a log field: printable ASCII (no control character, no byte above 0x7E),
+# no double quotes, at most 160 bytes.
+clean() { printf '%s\n' "$1" | sed -n '$s/\\"/"/g;$p' | tr -d '\000-\037\177-\377' | tr '"' "'" | cut -c1-160; }
+# dotted ADDR: whether ADDR is an IPv4 address as kapkan edge writes one:
+# four numbers 0 to 255, none with a leading zero.
+dotted() {
+	quad=$1. octets=0
+	while [ "$octets" -lt 4 ]; do
+		case ${quad%%.*} in [0-9] | [1-9][0-9] | 1[0-9][0-9] | 2[0-4][0-9] | 25[0-5]) ;; *) return 1 ;; esac
+		quad=${quad#*.} octets=$((octets + 1))
+	done
+	[ -z "$quad" ]
+}
 
 DRY=${DRY-1}
 dry=1
 [ "$DRY" = 0 ] && dry=0
 INTERVAL=${INTERVAL:-1}
 case $INTERVAL in [1-9] | 10) ;; *) die "INTERVAL=$INTERVAL: a whole number of seconds, 1 to 10" ;; esac
+# An IP address and a port, never a host name: kapkan edge listens on one
+# address of a name (127.0.0.1 for localhost), and curl may try another of
+# its addresses first, one that any local user can listen on.
 STATUS_LISTEN=${STATUS_LISTEN:-127.0.0.1:9102}
+listen_bad="STATUS_LISTEN=$STATUS_LISTEN: not host:port with an IP address; write the IP address kapkan edge listens on (127.0.0.1 for localhost)"
 host=${STATUS_LISTEN%:*} port=${STATUS_LISTEN##*:}
 case $port in
 [1-9] | [1-9][0-9] | [1-9][0-9][0-9] | [1-9][0-9][0-9][0-9] | [1-9][0-9][0-9][0-9][0-9]) ;;
-*) die "STATUS_LISTEN=$STATUS_LISTEN: not host:port" ;;
+*) die "$listen_bad" ;;
 esac
-[ "$port" -le 65535 ] || die "STATUS_LISTEN=$STATUS_LISTEN: not host:port"
+[ "$port" -le 65535 ] || die "$listen_bad"
 case $host in
 '' | 0.0.0.0 | '[::]') host=127.0.0.1 ;;
-\[*\])
+\[*:*\])
 	inner=${host#\[}
-	case ${inner%\]} in '' | *[!0-9A-Fa-f:.]*) die "STATUS_LISTEN=$STATUS_LISTEN: not host:port" ;; esac
+	case ${inner%\]} in *[!0-9A-Fa-f:.]*) die "$listen_bad" ;; esac
 	;;
-*[!0-9A-Za-z.-]*) die "STATUS_LISTEN=$STATUS_LISTEN: not host:port" ;;
+*) dotted "$host" || die "$listen_bad" ;;
 esac
 base="http://$host:$port"
+# The line the kernel prints in /proc/net/tcp and tcp6 for a LISTEN socket on
+# status_listen's port, whatever its address.
+LISTEN_STATUS="^ *[0-9]*: [0-9A-F]*:$(printf %04X "$port") [0-9A-F]*:[0-9A-F]* 0A "
 BIRD_SOCKET=${BIRD_SOCKET-}
 case $BIRD_SOCKET in
 '') ;;
@@ -100,7 +124,14 @@ for pair in ${STEER_MAP-}; do
 		is=vip
 		;;
 	*[!0-9.]*) die "STEER_MAP: $addr is neither an address nor node" ;;
-	*.*) is=vip ;;
+	*.*)
+		# An IPv4 address too, in its spelling: no octet with a leading zero.
+		case .$addr in
+		*.0[0-9]*) die "STEER_MAP: $addr is not written as kapkan edge names it (kapkan edge -check lists its targets)" ;;
+		esac
+		dotted "$addr" || die "STEER_MAP: $addr is neither an address nor node"
+		is=vip
+		;;
 	*) die "STEER_MAP: $addr is neither an address nor node" ;;
 	esac
 	case $proto in
@@ -144,13 +175,18 @@ if [ "$dry" = 0 ]; then
 	while [ "$i" -le "$n" ]; do
 		eval "addr=\$addr_$i proto=\$proto_$i"
 		out=$(birdc_run show protocols "$proto" 2>&1)
-		# The row whose Name is the protocol; State is its fourth column.
-		state=$(printf '%s\n' "$out" | while IFS=' ' read -r f1 _ _ f4 _; do
-			if [ "$f1" = "$proto" ] && [ -n "$f4" ]; then
-				printf '%s' "$f4"
-				break
-			fi
-		done)
+		# The row whose Name is the protocol, below bird's header line (bird's
+		# own refusals start with the name too); State is its fourth column.
+		state=$(printf '%s\n' "$out" | {
+			header=0
+			while IFS=' ' read -r f1 f2 f3 f4 _; do
+				if [ "$header" = 1 ] && [ "$f1" = "$proto" ] && [ -n "$f4" ]; then
+					printf '%s' "$f4"
+					break
+				fi
+				[ "$f1 $f2 $f3 $f4" != "Name Proto Table State" ] || header=1
+			done
+		})
 		if [ -n "$state" ]; then
 			log 6 "bird $addr protocol=$proto state=$state"
 		else
@@ -210,18 +246,58 @@ probe() {
 	esac
 }
 
+# owned: whether kapkan edge holds status_listen's port, from the kernel's TCP
+# tables read as the safety reads them: a LISTEN socket on the port owned by
+# root, as kapkan-edge.service runs it. Sets trusted=1 and distrust empty when
+# one is listed; else trusted=0, and distrust names what holds the port
+# instead: the first listener's uid, none, or tables that cannot be read.
+#
+# The port is matched and never the address, on purpose: a wildcard
+# status_listen is read on 127.0.0.1 while its row lists 0.0.0.0 or ::. While
+# kapkan edge holds the port as root, another user can bind only another
+# address of it, one the reads never go to; and as one row of root's is
+# enough, that user's row cannot make the consumer hold either. Matching the
+# port alone also means that a root listener on another address of it passes
+# for kapkan edge.
+owned() {
+	set -- /proc/net/tcp
+	[ ! -e /proc/net/tcp6 ] || set -- "$@" /proc/net/tcp6
+	rows=$(grep -h "$LISTEN_STATUS" "$@" 2>&1)
+	case $? in
+	0)
+		# A row's uid is its eighth field.
+		distrust=$(printf '%s\n' "$rows" | {
+			first=''
+			while IFS=' ' read -r _ _ _ _ _ _ _ uid _; do
+				[ "$uid" != 0 ] || exit 0
+				first=${first:-$uid}
+			done
+			printf 'owner_uid=%s not_root' "$first"
+		})
+		;;
+	1) distrust=owner=none ;;
+	*) distrust="tables_unreadable reply=\"$(clean "$rows")\"" ;;
+	esac
+	trusted=1
+	[ -z "$distrust" ] || trusted=0
+}
+
 # ask K: kapkan edge's verdict for key K. Sets rc (curl's exit) and act:
 # enable, disable (with cause) or hold (with why and prio).
 ask() {
 	act=hold verdict='' reason='' why='' prio=4 key='' match=0
 	eval "key=\$key_$1 match=\$match_$1"
 	# A read carries the reader's name only once an answer has named this
-	# address as STEER_MAP writes it: a named read then held for its spelling
-	# would tell -wait and the brain that this consumer acted on it.
+	# address as STEER_MAP writes it, and while root held status_listen's
+	# port at the last look (owned): a named read then held for its spelling,
+	# or for the port's owner, would tell -wait and the brain that this
+	# consumer acted on it.
 	q=dry=1
-	[ "$match" = 0 ] || q="consumer=$CONSUMER&dry=$dry"
+	[ "$match" = 0 ] || [ "$trusted" = 0 ] || q="consumer=$CONSUMER&dry=$dry"
 	[ "$key" = node ] || q="vip=$key&$q"
-	resp=$(curl -q -g --noproxy '*' -s -m 2 --max-filesize 65536 --limit-rate 256K -w '\n%{http_code}' "$base/steer?$q" 2>/dev/null)
+	# The braces take the shell's own stderr as well: bash warns there of a
+	# NUL byte in the answer, and the journal gets stdout's lines only.
+	{ resp=$(curl -q -g --noproxy '*' -s -m 2 --max-filesize 65536 --limit-rate 256K -w '\n%{http_code}' "$base/steer?$q" 2>/dev/null); } 2>/dev/null
 	rc=$?
 	if [ "$rc" -ne 0 ]; then
 		why="no_answer curl=$rc"
@@ -229,8 +305,11 @@ ask() {
 	fi
 	code=${resp##*"$NL"} body=${resp%%"$NL"*}
 	# kapkan edge's answer starts with target, verdict and reason, in that
-	# order; JSON escapes a quote, so no later text can pose as them.
-	fields=$(printf '%s\n' "$body" | sed -n 's/^{"target":"\([0-9A-Za-z.:_-]*\)","verdict":"\([a-z]*\)","reason":"\([^"\\[:cntrl:]]*\)"[,}].*$/\1|\2|\3/p')
+	# order; JSON escapes a quote, so no later text can pose as them. Each is
+	# at most 64 bytes of printable ASCII, as kapkan edge's tokens are, so
+	# what an answer puts in a log line can neither make it long enough for
+	# journald to split nor carry a byte journalctl would not print.
+	fields=$(printf '%s\n' "$body" | sed -n 's/^{"target":"\([0-9A-Za-z.:_-]\{1,64\}\)","verdict":"\([a-z]\{1,64\}\)","reason":"\([] !#-[^-~]\{0,64\}\)"[,}].*$/\1|\2|\3/p')
 	if [ -n "$fields" ]; then
 		target=${fields%%|*} rest=${fields#*|}
 		verdict=${rest%%|*} reason=${rest#*|}
@@ -279,13 +358,23 @@ emit() {
 	eval "last_$1=\$3"
 }
 
-# drive I: pair I's action this round, as act (and reason, cause, why, prio)
-# names it, applied and logged.
+# drive I: pair I's action this round, as act (and reason, cause, why, prio,
+# distrust) names it, applied and logged.
 drive() {
 	eval "addr=\$addr_$1 proto=\$proto_$1"
 	case $act in
 	enable) word=announce what="reason=$reason" ;;
 	disable) word=withdraw what=$cause ;;
+	distrust)
+		# A hold for the port's owner: one line for every pair, which the
+		# round logs once (tell) when it is new for any of them.
+		line="hold status_listen=$host:$port $distrust"
+		last=''
+		eval "last=\${last_$1-}"
+		[ "$line" = "$last" ] || tell=1
+		eval "last_$1=\$line"
+		return 0
+		;;
 	*)
 		line="hold $addr protocol=$proto $why"
 		emit "$1" "$prio" "$line" "$line"
@@ -312,6 +401,9 @@ drive() {
 	esac
 }
 
+# trusted: whether root held status_listen's port at the last look (owned),
+# 1 until the first.
+trusted=1
 while :; do
 	probe
 	if [ "$fire" = 1 ]; then
@@ -324,17 +416,26 @@ while :; do
 			i=$((i + 1))
 		done
 	fi
-	k=1 silent='' pairs=''
+	k=1 silent='' looked='' distrust='' tell=0 pairs=''
 	while [ "$k" -le "$nk" ]; do
 		if [ -n "$silent" ]; then
 			# kapkan edge gave no answer earlier this round: the rest hold
 			# unasked, so a round waits out one timeout at most.
 			act=hold why=$silent prio=4
+		elif [ -n "$distrust" ]; then
+			# Root does not hold status_listen's port: the rest hold unasked.
+			act=distrust
 		else
 			ask "$k"
 			[ "$rc" -eq 0 ] || silent=$why
 		fi
 		if [ "$fire" = 0 ]; then
+			if [ "$act" = enable ] || [ "$act" = disable ]; then
+				# The round's first definite answer: who holds the port is
+				# looked up once, before anything acts on an answer.
+				[ -n "$looked" ] || { owned; looked=1; }
+				[ -z "$distrust" ] || act=distrust
+			fi
 			eval "pairs=\$pairs_$k"
 			for i in $pairs; do
 				drive "$i"
@@ -342,5 +443,6 @@ while :; do
 		fi
 		k=$((k + 1))
 	done
+	[ "$tell" = 0 ] || log 4 "hold status_listen=$host:$port $distrust"
 	sleep "$INTERVAL"
 done
