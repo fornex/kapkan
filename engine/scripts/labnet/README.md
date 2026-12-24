@@ -10,8 +10,10 @@ Two scripts, run in a privileged container on the Docker Desktop linuxkit kernel
 - **`plumbing.sh`** — the pure-network recipes, no kapkan needed: GRE diversion +
   MSS clamping (with the failure signature — handshakes complete, large responses
   stall), IPIP, L2 bridged insertion, the `rp_filter` asymmetric-return trap, and
-  the route-leaking (policy-routing) return path. Each recipe builds a throwaway
-  netns topology, asserts the outcome, and tears it down.
+  the route-leaking (policy-routing) return path: victim-bound traffic goes back
+  over a GRE or IPIP tunnel, while a rule on the victim's *source* fails. Each
+  recipe builds a throwaway netns topology, asserts the outcome, and tears it
+  down.
 
   ```sh
   docker run --privileged --rm -v "$PWD:/w" -w /w debian:12-slim \
@@ -286,7 +288,7 @@ part-way through one of them (`edge-e5.sh`, `edge-e6-anycast.sh`, `edge-e6.sh`) 
 ## VRF
 
 The return-path recipe is verified with **policy routing** (route-leaking:
-`ip rule` + a dedicated table), the portable form that works on every kernel
+`ip rule add to <victim prefix>` + a dedicated table), the portable form that works on every kernel
 with `CONFIG_IP_MULTIPLE_TABLES`. A VRF *device* gives the same isolation as a
 cleaner abstraction on kernels built with `CONFIG_NET_VRF` — which the linuxkit
 kernel is not — so the guide presents VRF as a variant of the verified
