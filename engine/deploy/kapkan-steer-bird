@@ -19,9 +19,13 @@
 # protocol back down as well, and during a hold it stays down.
 #
 # status_listen's port is unprivileged, and while kapkan edge is stopped any
-# local user could bind it and answer. So it acts on an answer only while a
-# socket owned by root listens on that port, as kapkan-edge.service runs
-# kapkan edge; otherwise every address holds, and one line says why.
+# local user could bind it and answer. So before it reads anything, every
+# period looks at the listeners on that port in the kernel's TCP tables, and
+# it reads kapkan edge only when the look finds root on the address its reads
+# go to, as kapkan-edge.service runs kapkan edge, and no other user there;
+# otherwise every address holds unasked, and one line says why. The look
+# reads the listeners alone, which the kernel lists first, so it stays cheap
+# on a box with many connections.
 #
 # Its own safety, whatever kapkan edge says: when nothing listens on this
 # box's :443 three periods in a row (the loopback probe refused, and the
@@ -32,8 +36,8 @@
 # kapkan edge records who read a verdict, and `kapkan edge -s drain -wait
 # -consumer kapkan-steer-bird` counts those reads. So an address is read as
 # kapkan-steer-bird only once kapkan edge has named it as STEER_MAP writes
-# it, and while root held status_listen's port at the last look; it is read
-# anonymously otherwise.
+# it, and anonymously before. A period whose look does not find root reads
+# nothing, so no read is ever named and then held for who listens there.
 #
 # Watch first: unless DRY=0 it runs no birdc at all and logs would_announce
 # and would_withdraw instead. Configuration: /etc/kapkan/steer.env (see
@@ -50,6 +54,8 @@ NL='
 # The line the kernel prints in /proc/net/tcp and tcp6 for a LISTEN socket
 # (state 0A) on local port 443 (01BB), whatever its address.
 LISTEN443='^ *[0-9]*: [0-9A-F]*:01BB [0-9A-F]*:[0-9A-F]* 0A '
+# The same line for a LISTEN socket on any port.
+LISTENING='^ *[0-9]*: [0-9A-F]*:[0-9A-F]* [0-9A-F]*:[0-9A-F]* 0A '
 
 # log PRIORITY TEXT: one line, prefixed with its syslog priority for journald.
 log() { printf '<%s>%s\n' "$1" "$2"; }
@@ -57,9 +63,9 @@ die() {
 	log 3 "config: $1"
 	exit 78
 }
-# clean TEXT: the last line of text from bird, grep or status_listen, fit for
-# a log field: printable ASCII (no control character, no byte above 0x7E),
-# no double quotes, at most 160 bytes.
+# clean TEXT: the last line of text from bird, grep, sed or status_listen,
+# fit for a log field: printable ASCII (no control character, no byte above
+# 0x7E), no double quotes, at most 160 bytes.
 clean() { printf '%s\n' "$1" | sed -n '$s/\\"/"/g;$p' | tr -d '\000-\037\177-\377' | tr '"' "'" | cut -c1-160; }
 # dotted ADDR: whether ADDR is an IPv4 address as kapkan edge writes one:
 # four numbers 0 to 255, none with a leading zero.
@@ -70,6 +76,87 @@ dotted() {
 		quad=${quad#*.} octets=$((octets + 1))
 	done
 	[ -z "$quad" ]
+}
+
+# The kernel's TCP tables print an address as %08X of each 32-bit word as the
+# CPU holds it: 127.0.0.1 is 0100007F and ::1 is
+# 00000000000000000000000001000000 on a little-endian CPU, as amd64 and arm64
+# are. /sys/kernel/cpu_byteorder says big on a big-endian one, which holds a
+# word in network order; anything else, or no such file (an old kernel), is
+# little.
+byteorder=little
+{ read -r byteorder </sys/kernel/cpu_byteorder; } 2>/dev/null
+# hexword B1 B2 B3 B4: a 32-bit word of an address, its bytes (0 to 255)
+# given in network order, as the kernel prints it.
+hexword() {
+	if [ "$byteorder" = big ]; then
+		printf '%02X%02X%02X%02X' "$1" "$2" "$3" "$4"
+	else
+		printf '%02X%02X%02X%02X' "$4" "$3" "$2" "$1"
+	fi
+}
+# hex4 ADDR: IPv4 address ADDR, four numbers (dotted), as /proc/net/tcp
+# prints it.
+hex4() {
+	set -- "${1%%.*}" "${1#*.}"
+	set -- "$1" "${2%%.*}" "${2#*.}"
+	set -- "$1" "$2" "${3%%.*}" "${3#*.}"
+	hexword "$1" "$2" "$3" "$4"
+}
+# hex4in6 ADDR: IPv4 address ADDR (dotted) mapped into IPv6, ::ffff:ADDR, as
+# /proc/net/tcp6 prints an IPv6 socket bound to it. Its first three words
+# are those of every mapped address.
+hex4in6() {
+	printf '%s%s%s%s' "$(hexword 0 0 0 0)" "$(hexword 0 0 0 0)" "$(hexword 0 0 255 255)" "$(hex4 "$1")"
+}
+# mapped ADDRESS: whether ADDRESS, an IPv6 address as /proc/net/tcp6 prints
+# it, is an IPv4 address mapped into IPv6: MAPPED, the first three words of
+# every such address, then one more.
+MAPPED=$(hex4in6 0.0.0.0)
+MAPPED=${MAPPED%????????}
+mapped() {
+	case $1 in "$MAPPED"????????) return 0 ;; esac
+	return 1
+}
+# hex6 ADDR: IPv6 address ADDR as /proc/net/tcp6 prints it. It fails unless
+# ADDR is written in hex digits and colons alone: eight groups of one to four
+# digits, or fewer and one :: that stands for at least one group of zeros.
+# A dotted IPv4 tail or a zone fails too. Run it in a command substitution:
+# the variables it sets are its own there.
+hex6() {
+	case $1 in '' | *[!0-9A-Fa-f:]* | *:::* | *::*::*) return 1 ;; esac
+	full=$1
+	case $full in
+	*::*)
+		# Count the groups on each side of ::, then write out the zeros it
+		# stands for: as many as make eight, at least one.
+		head=${full%%::*} tail=${full#*::} groups=1
+		for side in "$head" "$tail"; do
+			left=${side:+$side:}
+			while [ -n "$left" ]; do
+				left=${left#*:} groups=$((groups + 1))
+			done
+		done
+		zeros=0
+		while [ "$groups" -lt 8 ]; do
+			zeros=$zeros:0 groups=$((groups + 1))
+		done
+		full=${head:+$head:}$zeros${tail:+:$tail}
+		;;
+	esac
+	# Exactly eight groups, each a number 0 to 65535, two to a word.
+	set --
+	left=$full:
+	while [ -n "$left" ]; do
+		group=${left%%:*} left=${left#*:}
+		case $group in '' | ?????*) return 1 ;; esac
+		set -- "$@" "$((0x$group))"
+	done
+	[ "$#" = 8 ] || return 1
+	hexword "$(($1 >> 8))" "$(($1 & 255))" "$(($2 >> 8))" "$(($2 & 255))"
+	hexword "$(($3 >> 8))" "$(($3 & 255))" "$(($4 >> 8))" "$(($4 & 255))"
+	hexword "$(($5 >> 8))" "$(($5 & 255))" "$(($6 >> 8))" "$(($6 & 255))"
+	hexword "$(($7 >> 8))" "$(($7 & 255))" "$(($8 >> 8))" "$(($8 & 255))"
 }
 
 DRY=${DRY-1}
@@ -88,17 +175,42 @@ case $port in
 *) die "$listen_bad" ;;
 esac
 [ "$port" -le 65535 ] || die "$listen_bad"
+# cover: the local addresses, as the kernel's TCP tables spell them, whose
+# listeners count for the address the reads go to (owned says why each
+# does). For an IPv4 read address R: R and 0.0.0.0 in tcp, ::ffff:R and
+# ::ffff:0.0.0.0 in tcp6, and :: too for a wildcard STATUS_LISTEN (wild=1),
+# which is read on 127.0.0.1. For an IPv6 read address: it and ::. ANY6 is
+# :: as tcp6 prints it.
+ANY6=$(hex6 ::)
+wild=0
 case $host in
-'' | 0.0.0.0 | '[::]') host=127.0.0.1 ;;
-\[*:*\])
+'' | 0.0.0.0) wild=1 ;;
+\[*\])
 	inner=${host#\[}
-	case ${inner%\]} in *[!0-9A-Fa-f:.]*) die "$listen_bad" ;; esac
+	cover=$(hex6 "${inner%\]}") || die "$listen_bad"
+	# An IPv4-mapped address, however it is written ([::ffff:7f00:1]): Go
+	# listens on one as plain IPv4, which tcp lists, so no look would ever
+	# find kapkan edge on it.
+	if mapped "$cover"; then
+		die "$listen_bad"
+	fi
+	# ::, however it is written ([::], [::0], [0::]), is a wildcard, as it is
+	# to kapkan edge.
+	[ "$cover" != "$ANY6" ] || wild=1
+	cover="$cover $ANY6"
 	;;
-*) dotted "$host" || die "$listen_bad" ;;
+*)
+	dotted "$host" || die "$listen_bad"
+	cover="$(hex4 "$host") $(hex4 0.0.0.0) $(hex4in6 "$host") $(hex4in6 0.0.0.0)"
+	;;
 esac
+if [ "$wild" = 1 ]; then
+	host=127.0.0.1
+	cover="$(hex4 127.0.0.1) $(hex4 0.0.0.0) $(hex4in6 127.0.0.1) $(hex4in6 0.0.0.0) $ANY6"
+fi
 base="http://$host:$port"
 # The line the kernel prints in /proc/net/tcp and tcp6 for a LISTEN socket on
-# status_listen's port, whatever its address.
+# status_listen's port, whatever its address: owned reads the address itself.
 LISTEN_STATUS="^ *[0-9]*: [0-9A-F]*:$(printf %04X "$port") [0-9A-F]*:[0-9A-F]* 0A "
 BIRD_SOCKET=${BIRD_SOCKET-}
 case $BIRD_SOCKET in
@@ -246,40 +358,104 @@ probe() {
 	esac
 }
 
-# owned: whether kapkan edge holds status_listen's port, from the kernel's TCP
-# tables read as the safety reads them: a LISTEN socket on the port owned by
-# root, as kapkan-edge.service runs it. Sets trusted=1 and distrust empty when
-# one is listed; else trusted=0, and distrust names what holds the port
-# instead: the first listener's uid, none, or tables that cannot be read.
+# covers ADDRESS: whether ADDRESS, a local address as the tables spell it, is
+# one of cover's.
+covers() {
+	case " $cover " in *" $1 "*) return 0 ;; esac
+	return 1
+}
+# owned: the look, once a period before any read: whether kapkan edge
+# holds the address the reads go to, from the LISTEN sockets on
+# status_listen's port in the kernel's TCP tables, tcp6 too unless the
+# kernel has no IPv6. Sets distrust empty when it does; else to what the
+# tables list instead: owner_uid=N not_root, owner=other_address,
+# owner=none, or tables_unreadable with sed's own words.
 #
-# The port is matched and never the address, on purpose: a wildcard
-# status_listen is read on 127.0.0.1 while its row lists 0.0.0.0 or ::. While
-# kapkan edge holds the port as root, another user can bind only another
-# address of it, one the reads never go to; and as one row of root's is
-# enough, that user's row cannot make the consumer hold either. Matching the
-# port alone also means that a root listener on another address of it passes
-# for kapkan edge.
+# A listener counts when it is on an address in cover: one where it gets the
+# reads, or where, owned by root, it keeps every other user off the address
+# they go to. For an IPv4 read address that is the address itself and
+# 0.0.0.0, and both again mapped into IPv6 (::ffff:127.0.0.1), as tcp6 lists
+# an IPv6 socket bound there, which takes their connections too; Go listens
+# on a mapped address as plain IPv4, so kapkan edge is never one of those. A
+# wildcard STATUS_LISTEN is read on 127.0.0.1, and kapkan edge listens on a
+# wildcard as one dual-stack socket, which tcp6 lists as ::, so :: counts for
+# it too. Never :: for a dotted STATUS_LISTEN: beside kapkan edge on
+# 127.0.0.1, any user may listen on [::] for IPv6 alone, which gets none of
+# the reads, and would then hold every address. For an IPv6 read address,
+# the address itself and ::; never 0.0.0.0, which keeps no one off it.
+#
+# Another user's listener (any uid but 0, a system account's too) on an
+# address in cover holds every address, even beside root's, with one
+# exception. While kapkan edge listens as root on the read address or on a
+# wildcard, the kernel lets no other user listen on an address in cover, but
+# on :: under a wildcard STATUS_LISTEN, beside kapkan edge on 127.0.0.1
+# (the shipped status_listen): there any user may listen on [::] for
+# IPv6 alone, which gets none of the reads, as they go to 127.0.0.1. And
+# beside a listener on an IPv4 address of the port, or on a mapped one, the
+# kernel refuses any other user a [::] that takes IPv4 too, whichever binds
+# first, unless the two are bound to different devices (SO_BINDTODEVICE;
+# kapkan edge binds none). So under a wildcard another user's :: does not
+# count while root listens on such an address: it takes IPv6 alone. With no
+# such root listener it counts, as it may take the reads. This never holds a
+# healthy box. Beside a root listener that is not kapkan edge, such as a
+# root [::] that takes IPv6 alone (nginx's ipv6only=on) with a wildcard
+# STATUS_LISTEN, a user on 127.0.0.1, 0.0.0.0 or a mapped address gets the
+# reads, and this holds. Else root's listener there lets the period read.
+# The address is matched, not the port alone: a root daemon on another
+# address of the port (bacula-fd's default port is 9102 too) leaves the read
+# address free, and any user could bind it while kapkan edge is stopped.
+#
+# Since Linux 4.4 the kernel lists a table's LISTEN sockets before any other
+# socket, and it writes the table only as it is read. So each sed stops at
+# the first row that is not a listener, and a look costs the box's
+# listeners, not its connections, which run to hundreds of thousands under
+# a flood. What remains: a listener that appears between a period's look
+# and its reads is read that period; the next look sees it.
 owned() {
 	set -- /proc/net/tcp
 	[ ! -e /proc/net/tcp6 ] || set -- "$@" /proc/net/tcp6
-	rows=$(grep -h "$LISTEN_STATUS" "$@" 2>&1)
-	case $? in
-	0)
-		# A row's uid is its eighth field.
-		distrust=$(printf '%s\n' "$rows" | {
-			first=''
-			while IFS=' ' read -r _ _ _ _ _ _ _ uid _; do
-				[ "$uid" != 0 ] || exit 0
-				first=${first:-$uid}
-			done
-			printf 'owner_uid=%s not_root' "$first"
-		})
-		;;
-	1) distrust=owner=none ;;
-	*) distrust="tables_unreadable reply=\"$(clean "$rows")\"" ;;
-	esac
-	trusted=1
-	[ -z "$distrust" ] || trusted=0
+	rows=''
+	for table; do
+		if ! got=$(sed -n -e 1d -e "/$LISTENING/!q" -e "/$LISTEN_STATUS/p" "$table" 2>/dev/null); then
+			# sed's own words, read again from its stderr alone: a row it
+			# printed before it failed is no reply.
+			distrust="tables_unreadable reply=\"$(clean "$(sed -n -e 1d -e "/$LISTENING/!q" -e "/$LISTEN_STATUS/p" "$table" 2>&1 >/dev/null)")\""
+			return 0
+		fi
+		[ -z "$got" ] || rows=$rows$got$NL
+	done
+	# A row's local address is its second field, ADDRESS:PORT, and its uid
+	# the eighth. root4: root listens on an IPv4 address of the port (eight
+	# digits, in tcp) or a mapped one; any6: the first other user on :: under
+	# a wildcard, which counts only without root4, whichever row comes first.
+	distrust=$(printf '%s' "$rows" | {
+		root='' user='' other='' root4='' any6=''
+		while IFS=' ' read -r _ at _ _ _ _ _ uid _; do
+			at=${at%:*}
+			if [ "$uid" = 0 ] && { [ "${#at}" = 8 ] || mapped "$at"; }; then
+				root4=1
+			fi
+			if ! covers "$at"; then
+				other=1
+			elif [ "$uid" = 0 ]; then
+				root=1
+			elif [ "$wild" = 1 ] && [ "$at" = "$ANY6" ]; then
+				any6=${any6:-$uid}
+			else
+				user=${user:-$uid}
+			fi
+		done
+		[ -n "$root4" ] || user=${user:-$any6}
+		if [ -n "$user" ]; then
+			printf 'owner_uid=%s not_root' "$user"
+		elif [ -n "$root" ]; then
+			:
+		elif [ -n "$other" ]; then
+			printf owner=other_address
+		else
+			printf owner=none
+		fi
+	})
 }
 
 # ask K: kapkan edge's verdict for key K. Sets rc (curl's exit) and act:
@@ -288,12 +464,12 @@ ask() {
 	act=hold verdict='' reason='' why='' prio=4 key='' match=0
 	eval "key=\$key_$1 match=\$match_$1"
 	# A read carries the reader's name only once an answer has named this
-	# address as STEER_MAP writes it, and while root held status_listen's
-	# port at the last look (owned): a named read then held for its spelling,
-	# or for the port's owner, would tell -wait and the brain that this
-	# consumer acted on it.
+	# address as STEER_MAP writes it: a named read then held for its spelling
+	# would tell -wait and the brain that this consumer acted on it. Who holds
+	# the read address needs no check here: ask runs only after a look of its
+	# own period found root there.
 	q=dry=1
-	[ "$match" = 0 ] || [ "$trusted" = 0 ] || q="consumer=$CONSUMER&dry=$dry"
+	[ "$match" = 0 ] || q="consumer=$CONSUMER&dry=$dry"
 	[ "$key" = node ] || q="vip=$key&$q"
 	# The braces take the shell's own stderr as well: bash warns there of a
 	# NUL byte in the answer, and the journal gets stdout's lines only.
@@ -366,8 +542,8 @@ drive() {
 	enable) word=announce what="reason=$reason" ;;
 	disable) word=withdraw what=$cause ;;
 	distrust)
-		# A hold for the port's owner: one line for every pair, which the
-		# round logs once (tell) when it is new for any of them.
+		# A hold for who holds the read address: one line for every pair,
+		# which the round logs once (tell) when it is new for any of them.
 		line="hold status_listen=$host:$port $distrust"
 		last=''
 		eval "last=\${last_$1-}"
@@ -401,14 +577,12 @@ drive() {
 	esac
 }
 
-# trusted: whether root held status_listen's port at the last look (owned),
-# 1 until the first.
-trusted=1
 while :; do
 	probe
 	if [ "$fire" = 1 ]; then
-		# The safety disables every protocol first. The reads below change
-		# nothing this round; they keep kapkan edge's record of its reader.
+		# The safety disables every protocol first, and never waits for the
+		# look. The reads below change nothing this round; they keep kapkan
+		# edge's record of its reader.
 		act=disable cause=cause=safety
 		i=1
 		while [ "$i" -le "$n" ]; do
@@ -416,26 +590,23 @@ while :; do
 			i=$((i + 1))
 		done
 	fi
-	k=1 silent='' looked='' distrust='' tell=0 pairs=''
+	# One look a round, before any read (owned says why it is cheap enough).
+	owned
+	k=1 silent='' tell=0 pairs=''
 	while [ "$k" -le "$nk" ]; do
-		if [ -n "$silent" ]; then
+		if [ -n "$distrust" ]; then
+			# The look did not find root alone on the read address: nothing
+			# is read this round, and every pair holds unasked.
+			act=distrust
+		elif [ -n "$silent" ]; then
 			# kapkan edge gave no answer earlier this round: the rest hold
 			# unasked, so a round waits out one timeout at most.
 			act=hold why=$silent prio=4
-		elif [ -n "$distrust" ]; then
-			# Root does not hold status_listen's port: the rest hold unasked.
-			act=distrust
 		else
 			ask "$k"
 			[ "$rc" -eq 0 ] || silent=$why
 		fi
 		if [ "$fire" = 0 ]; then
-			if [ "$act" = enable ] || [ "$act" = disable ]; then
-				# The round's first definite answer: who holds the port is
-				# looked up once, before anything acts on an answer.
-				[ -n "$looked" ] || { owned; looked=1; }
-				[ -z "$distrust" ] || act=distrust
-			fi
 			eval "pairs=\$pairs_$k"
 			for i in $pairs; do
 				drive "$i"

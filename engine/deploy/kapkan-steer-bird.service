@@ -42,9 +42,11 @@ ProtectKernelTunables=true
 # :443 probe, both on this box (never PrivateNetwork=: in a namespace of its
 # own nothing listens on :443, and the safety would withdraw every address).
 # No AF_NETLINK, as for kapkan-edge.service: the safety, and the look at who
-# holds status_listen's port, read the listeners from /proc/net/tcp and tcp6
-# (and never ProcSubset=pid, which hides them, so the safety would hold
-# forever, and so would every address).
+# listens on the address the reads go to, read the listeners from
+# /proc/net/tcp and tcp6 (and never ProcSubset=pid, which hides them, so the
+# safety would hold forever, and so would every address). The byte order
+# those tables print addresses in comes from /sys/kernel/cpu_byteorder,
+# which ProtectKernelTunables= leaves readable.
 RestrictAddressFamilies=AF_UNIX AF_INET AF_INET6
 RestrictNamespaces=true
 LockPersonality=true

@@ -3,13 +3,15 @@ package main
 // kapkan-steer-bird (engine/deploy) is a shell script, so it is tested by
 // running it: under every POSIX sh this host has, with the real curl against
 // a fake GET /steer (an httptest.Server), and with fakes first on PATH for
-// the :443 probe, the kernel-table grep, birdc and sleep. The fake sleep ends
-// a round: the script waits in it until the test releases it, so the tests
-// step through rounds in lockstep ("fires on the third period, not the
-// second" is exact) and none of them waits out a period.
+// the :443 probe, the kernel's TCP tables (the safety's grep and the look's
+// sed), birdc and sleep. The fake sleep ends a round: the script waits in it
+// until the test releases it, so the tests step through rounds in lockstep
+// ("fires on the third period, not the second" is exact) and none of them
+// waits out a period.
 
 import (
 	"bytes"
+	"encoding/binary"
 	"encoding/json"
 	"errors"
 	"fmt"
@@ -17,6 +19,7 @@ import (
 	"net"
 	"net/http"
 	"net/http/httptest"
+	"net/netip"
 	"os"
 	"os/exec"
 	"path/filepath"
@@ -44,20 +47,49 @@ const steerBirdProbe = "-q --noproxy * -sk -o /dev/null -m2 https://127.0.0.1/"
 // LISTEN socket (0A) on local port 443 (01BB), whatever its address.
 const steerBirdListen443 = "^ *[0-9]*: [0-9A-F]*:01BB [0-9A-F]*:[0-9A-F]* 0A "
 
-// steerBirdOwnerRead is the read of who holds status_listen's port, as the
-// fake grep logs its arguments: the LISTEN rows on that port, whatever their
-// address, from tcp and (when the kernel has it) tcp6.
-func steerBirdOwnerRead(port int) string {
-	read := fmt.Sprintf("-h ^ *[0-9]*: [0-9A-F]*:%04X [0-9A-F]*:[0-9A-F]* 0A  /proc/net/tcp", port)
-	if _, err := os.Stat("/proc/net/tcp6"); err == nil {
-		read += " /proc/net/tcp6"
-	}
-	return read
+// steerBirdListening is the LISTEN row of any port: the look's sed stops at
+// the first row of a table that is not one.
+const steerBirdListening = "^ *[0-9]*: [0-9A-F]*:[0-9A-F]* [0-9A-F]*:[0-9A-F]* 0A "
+
+// steerBirdHasTCP6 reports whether the script reads /proc/net/tcp6 on this
+// host: it does when the kernel has it, and the rig's fakes stand in for it.
+func steerBirdHasTCP6() bool {
+	_, err := os.Stat("/proc/net/tcp6")
+	return err == nil
 }
 
-// The fakes, written into the rig's bin/ by fmt.Sprintf: F is the rig's
-// directory, and REAL_CURL and REAL_GREP the real tools, looked up before PATH
-// changes.
+// steerBirdLookRead is the look's sed of one table ("tcp" or "tcp6"), as the
+// fake sed logs its arguments: the table's leading LISTEN rows, those on
+// status_listen's port printed, whatever their address (the script reads
+// that itself).
+func steerBirdLookRead(port int, table string) string {
+	return fmt.Sprintf("-n -e 1d -e /%s/!q -e /^ *[0-9]*: [0-9A-F]*:%04X [0-9A-F]*:[0-9A-F]* 0A /p /proc/net/%s", steerBirdListening, port, table)
+}
+
+// steerBirdLook is one look at who holds the address the reads go to: a sed
+// of tcp, then one of tcp6 where the kernel has it.
+func steerBirdLook(port int) []string {
+	look := []string{steerBirdLookRead(port, "tcp")}
+	if steerBirdHasTCP6() {
+		look = append(look, steerBirdLookRead(port, "tcp6"))
+	}
+	return look
+}
+
+// steerBirdLookEvents is one look as events.log lists it.
+func steerBirdLookEvents(port int) []string {
+	var events []string
+	for _, read := range steerBirdLook(port) {
+		events = append(events, "sed "+read)
+	}
+	return events
+}
+
+// The fakes, written into the rig's bin/ by fmt.Sprintf (birdc as it is):
+// REAL_CURL, REAL_GREP and REAL_SED are the real tools, looked up before PATH
+// changes. Each finds F, the rig's directory, from its own path, F/bin/NAME
+// (or F/bare/NAME: barePath), so every rig of a test binary has the same five
+// files, and links them from a rig alive (steerBirdFakes).
 
 // sleep: one call ends one round. It returns, with 0, when the test writes a
 // line to the F/release FIFO. No signal: a killed sleep would make dash/bash
@@ -69,10 +101,10 @@ func steerBirdOwnerRead(port int) string {
 // process group, the script's (on Linux the kernel kills the shell too:
 // steerBirdDieWithTest). It also checks that the binary still runs before it
 // opens the FIFO, an open that with no writer left would block for good: a
-// script that was mid-round when the binary died comes here next. Arguments:
-// dir, the test binary's PID.
+// script that was mid-round when the binary died comes here next. Argument:
+// the test binary's PID.
 const steerFakeSleep = `#!/bin/sh
-F=%q
+F=${0%%/*/*}
 echo "$*" >> "$F/sleep.log"
 n=$(( $(cat "$F/round") + 1 ))
 echo "$n" > "$F/round.new" && mv -f "$F/round.new" "$F/round"
@@ -81,9 +113,9 @@ read -r line < "$F/release" || kill -KILL 0
 `
 
 // curl: the :443 probe is scripted, everything else is the real curl.
-// Arguments: dir, REAL_CURL.
+// Argument: REAL_CURL.
 const steerFakeCurl = `#!/bin/sh
-F=%q
+F=${0%%/*/*}
 for a; do
   if [ "$a" = "https://127.0.0.1/" ]; then
     printf '%%s\n' "$*" >> "$F/probe.log"
@@ -93,13 +125,13 @@ done
 exec %q "$@"
 `
 
-// grep: the kernel-table reads are scripted, everything else is the real
-// grep. The :443 read (its pattern names port 01BB) answers F/tables.rc and
-// F/tables.err; the read of who holds status_listen's port answers
-// F/owner.rows, F/owner.err and F/owner.rc, and is an event too. Arguments:
-// dir, REAL_GREP.
+// grep: the safety's read of the kernel's tables (its pattern names port
+// 01BB) answers F/tables.rc and F/tables.err; everything else is the real
+// grep. The script greps the tables for nothing else (the look reads them
+// with sed): such a grep is logged to F/stray.log, which fails the test, and
+// exits 2. Argument: REAL_GREP.
 const steerFakeGrep = `#!/bin/sh
-F=%q
+F=${0%%/*/*}
 for a; do
   case $a in
   /proc/net/tcp | /proc/net/tcp6)
@@ -110,23 +142,52 @@ for a; do
       exit "$(cat "$F/tables.rc" 2>/dev/null || echo 1)"
       ;;
     esac
-    printf '%%s\n' "$*" >> "$F/owner.log"
-    printf 'grep %%s\n' "$*" >> "$F/events.log"
-    [ -f "$F/owner.err" ] && cat "$F/owner.err" >&2
-    cat "$F/owner.rows"
-    exit "$(cat "$F/owner.rc")"
+    printf 'grep %%s\n' "$*" >> "$F/stray.log"
+    echo "fake grep: the script grepped the kernel's tables for something other than :443: grep $*" >&2
+    exit 2
     ;;
   esac
 done
 exec %q "$@"
 `
 
+// sed: the look's reads of the kernel's tables are scripted, everything else
+// is the real sed. A call that names /proc/net/tcp or tcp6 is logged, its
+// arguments to F/owner.log and "sed ARGS" to F/events.log. While F/owner.rc
+// is not 0 it fails, for every table or only for the one F/owner.only names:
+// F/owner.err on stderr, then F/owner.rows on stdout, as rows printed before
+// the failure, and exit F/owner.rc. Otherwise it runs the real sed with each
+// /proc/net/X replaced by F/net/X, the tables the rig writes (writeTables).
+// Arguments: REAL_SED (twice).
+const steerFakeSed = `#!/bin/sh
+F=${0%%/*/*}
+table=''
+for a; do
+  case $a in /proc/net/tcp | /proc/net/tcp6) table=${a#/proc/net/} ;; esac
+done
+[ -n "$table" ] || exec %q "$@"
+printf '%%s\n' "$*" >> "$F/owner.log"
+printf 'sed %%s\n' "$*" >> "$F/events.log"
+rc=$(cat "$F/owner.rc")
+if [ "$rc" != 0 ] && { [ ! -f "$F/owner.only" ] || [ "$(cat "$F/owner.only")" = "$table" ]; }; then
+  cat "$F/owner.err" >&2
+  cat "$F/owner.rows"
+  exit "$rc"
+fi
+for a; do
+  shift
+  case $a in /proc/net/tcp | /proc/net/tcp6) a=$F/net/${a#/proc/net/} ;; esac
+  set -- "$@" "$a"
+done
+exec %q "$@"
+`
+
 // birdc: bird2's replies, state in F/bird/<protocol>; F/bird.down = no socket; F/birdc.once = one
-// reply (on stderr, exit 1), then removed. Argument: dir.
+// reply (on stderr, exit 1), then removed. Not a format: no argument.
 const steerFakeBirdc = `#!/bin/sh
-F=%q
-printf '%%s\n' "$*" >> "$F/birdc.log"
-printf 'birdc %%s\n' "$*" >> "$F/events.log"
+F=${0%/*/*}
+printf '%s\n' "$*" >> "$F/birdc.log"
+printf 'birdc %s\n' "$*" >> "$F/events.log"
 if [ -f "$F/birdc.once" ]; then
   cat "$F/birdc.once" >&2; rm -f "$F/birdc.once"; exit 1
 fi
@@ -140,7 +201,7 @@ if [ "$1 $2" = "show protocols" ]; then
   p=$3
   if [ -f "$F/bird/$p" ]; then
     echo "Name       Proto      Table      State  Since         Info"
-    printf '%%-10s %%-10s %%-10s %%-6s %%-12s  %%s\n' "$p" Static master4 "$(cat "$F/bird/$p")" "2026-12-22 10:00:00" ""
+    printf '%-10s %-10s %-10s %-6s %-12s  %s\n' "$p" Static master4 "$(cat "$F/bird/$p")" "2026-12-22 10:00:00" ""
     exit 0
   fi
   case $p in master4) echo "Protocol name required"; exit 1 ;; esac
@@ -158,11 +219,35 @@ esac
 
 // steerBirdShells is /bin/sh, then dash, "bash --posix" and "busybox sh"
 // when on PATH: one per binary (symlinks resolved) and arguments, so a
-// /bin/sh that is dash runs once. A shell that runs its own sleep or grep
-// before PATH's is left out (steerShellUsesPath). Never empty.
+// /bin/sh that is dash runs once. A shell that runs its own sleep, grep or
+// sed before PATH's is left out (steerShellUsesPath). Never empty.
 func steerBirdShells(t *testing.T) [][]string {
 	t.Helper()
-	var shells [][]string
+	found := steerBirdShellsFound()
+	if found.err != nil {
+		t.Fatal(found.err)
+	}
+	for _, note := range found.notes {
+		t.Log(note)
+	}
+	if len(found.shells) == 0 {
+		t.Fatal("no /bin/sh that runs PATH's sleep, grep and sed: kapkan-steer-bird runs under a POSIX sh, and the rig steps its rounds through a fake sleep")
+	}
+	return found.shells
+}
+
+// steerShells is what steerBirdShells finds: the shells, and a note for each
+// one left out.
+type steerShells struct {
+	shells [][]string
+	notes  []string
+	err    error
+}
+
+// steerBirdShellsFound finds steerBirdShells' shells once per test binary:
+// each probe runs new scripts, and macOS checks each new executable file the
+// first time it runs.
+var steerBirdShellsFound = sync.OnceValue(func() (found steerShells) {
 	seen := map[string]bool{}
 	for _, c := range [][]string{{"/bin/sh"}, {"dash"}, {"bash", "--posix"}, {"busybox", "sh"}} {
 		path, err := exec.LookPath(c[0])
@@ -179,34 +264,40 @@ func steerBirdShells(t *testing.T) [][]string {
 		}
 		seen[key] = true
 		shell := append([]string{path}, c[1:]...)
-		if !steerShellUsesPath(t, shell) {
-			t.Logf("%s runs its own sleep or grep before PATH's (a busybox built with FEATURE_SH_STANDALONE): the rig cannot put its fakes in front there, so it skips that shell", strings.Join(shell, " "))
+		uses, err := steerShellUsesPath(shell)
+		if err != nil {
+			found.err = err
+			return found
+		}
+		if !uses {
+			found.notes = append(found.notes, fmt.Sprintf("%s runs its own sleep, grep or sed before PATH's (a busybox built with FEATURE_SH_STANDALONE): the rig cannot put its fakes in front there, so it skips that shell", strings.Join(shell, " ")))
 			continue
 		}
-		shells = append(shells, shell)
+		found.shells = append(found.shells, shell)
 	}
-	if len(shells) == 0 {
-		t.Fatal("no /bin/sh that runs PATH's sleep and grep: kapkan-steer-bird runs under a POSIX sh, and the rig steps its rounds through a fake sleep")
-	}
-	return shells
-}
+	return found
+})
 
-// steerShellUsesPath reports whether shell runs the sleep and the grep it
-// finds on PATH. The rig steps rounds through a fake sleep and scripts the
-// kernel's tables through a fake grep; a shell that prefers its own (busybox
-// with FEATURE_SH_STANDALONE, as GitHub's Ubuntu runners ship it) would run
-// the real ones, and every round would wait out the test's timeout.
-func steerShellUsesPath(t *testing.T, shell []string) bool {
-	t.Helper()
-	dir := t.TempDir()
-	for _, tool := range []string{"sleep", "grep"} {
+// steerShellUsesPath reports whether shell runs the sleep, the grep and the
+// sed it finds on PATH. The rig steps rounds through a fake sleep and
+// scripts the kernel's tables through a fake grep and a fake sed; a shell
+// that prefers its own (busybox with FEATURE_SH_STANDALONE, as GitHub's
+// Ubuntu runners ship it) would run the real ones, and every round would wait
+// out the test's timeout.
+func steerShellUsesPath(shell []string) (bool, error) {
+	dir, err := os.MkdirTemp("", "steer-shell-")
+	if err != nil {
+		return false, err
+	}
+	defer func() { _ = os.RemoveAll(dir) }()
+	for _, tool := range []string{"sleep", "grep", "sed"} {
 		if err := os.WriteFile(filepath.Join(dir, tool), []byte("#!/bin/sh\necho "+tool+"\n"), 0o755); err != nil {
-			t.Fatal(err)
+			return false, err
 		}
 	}
-	args := append(slices.Clone(shell[1:]), "-c", `PATH="$1"; sleep 0; grep -q x /dev/null; :`, "sh", dir)
+	args := append(slices.Clone(shell[1:]), "-c", `PATH="$1"; sleep 0; grep -q x /dev/null; sed -n 1p /dev/null; :`, "sh", dir)
 	out, err := exec.Command(shell[0], args...).Output()
-	return err == nil && string(out) == "sleep\ngrep\n"
+	return err == nil && string(out) == "sleep\ngrep\nsed\n", nil
 }
 
 // steerBirdEach runs f once per shell of steerBirdShells, as parallel
@@ -281,6 +372,91 @@ type steerBirdRig struct {
 	offsets map[string]int         // what calls(), lines()… returned last
 	done    chan struct{}          // closed once the script has exited
 	waitErr error                  // cmd.Wait's, once done
+	// unreadable is the table whose look fails (setOwnerUnreadable): "*" for
+	// every table, "" while the tables read.
+	unreadable string
+}
+
+// steerBirdLive is the bin/ directory of each rig alive now. Their fakes are
+// links to the same files: macOS checks a new executable file the first time
+// it runs, about a third of a second, one file at a time for the whole box,
+// and a link to a file that has run is no new file. With five new fakes a rig,
+// every rig waited on that check behind every other.
+var steerBirdLive = struct {
+	sync.Mutex
+	bins map[string]bool
+}{bins: map[string]bool{}}
+
+// steerBirdFakes puts each fake, name → text, into bin: a link to the same
+// fake of a rig alive now, where one holds that text, else a new file. bin
+// is a source for other rigs until t ends.
+func steerBirdFakes(t *testing.T, bin string, fakes map[string]string) {
+	t.Helper()
+	live := &steerBirdLive
+	live.Lock()
+	defer live.Unlock()
+	for name, text := range fakes {
+		path := filepath.Join(bin, name)
+		linked := false
+		for src := range live.bins {
+			from := filepath.Join(src, name)
+			if raw, err := os.ReadFile(from); err == nil && string(raw) == text && os.Link(from, path) == nil {
+				linked = true
+				break
+			}
+		}
+		if !linked {
+			if err := os.WriteFile(path, []byte(text), 0o755); err != nil {
+				t.Fatal(err)
+			}
+		}
+	}
+	live.bins[bin] = true
+	// Registered after the rig's t.TempDir, so it runs before its removal.
+	t.Cleanup(func() {
+		live.Lock()
+		defer live.Unlock()
+		delete(live.bins, bin)
+	})
+}
+
+// newFake puts text at the rig's bin/name as a new file, in place of the
+// fake there, if any: that fake is a link to other rigs' too, and writing
+// into it would change theirs. The rig's bin/ is no source for other rigs
+// from then on.
+func (r *steerBirdRig) newFake(name, text string) {
+	r.t.Helper()
+	bin := filepath.Join(r.dir, "bin")
+	steerBirdLive.Lock()
+	delete(steerBirdLive.bins, bin)
+	steerBirdLive.Unlock()
+	path := filepath.Join(bin, name)
+	if err := os.Remove(path); err != nil && !errors.Is(err, os.ErrNotExist) {
+		r.t.Fatal(err)
+	}
+	if err := os.WriteFile(path, []byte(text), 0o755); err != nil {
+		r.t.Fatal(err)
+	}
+}
+
+// steerBirdSlots bounds the one-round rigs in flight (once, in
+// TestSteerBirdOwner) to four, fewer where GOMAXPROCS is lower. Each is a
+// script and its fakes, dozens of processes a round; unbounded, every shell's
+// ran at once, up to GOMAXPROCS of them, and on a loaded box a round then
+// took longer than next() waits.
+var steerBirdSlots = sync.OnceValue(func() chan struct{} {
+	return make(chan struct{}, min(4, runtime.GOMAXPROCS(0)))
+})
+
+// steerBirdSlot takes a slot for the rest of t. Taken before t builds its
+// rig, it is given back after the rig's own cleanups, once the script's group
+// is killed. Only a test that waits for no other may take one: a parent that
+// held one while its parallel children wait for slots could wait for good.
+func steerBirdSlot(t *testing.T) {
+	t.Helper()
+	slots := steerBirdSlots()
+	slots <- struct{}{}
+	t.Cleanup(func() { <-slots })
 }
 
 // newSteerBirdRig builds a rig to run the script under shell (nil: by its
@@ -292,7 +468,7 @@ func newSteerBirdRig(t *testing.T, shell []string, env, bird map[string]string) 
 		t.Skip("kapkan-steer-bird is a POSIX sh script")
 	}
 	tools := map[string]string{}
-	for _, tool := range []string{"curl", "grep"} {
+	for _, tool := range []string{"curl", "grep", "sed"} {
 		path, err := exec.LookPath(tool)
 		if err != nil {
 			// Never a skip: the script needs curl, and the rig runs the real one.
@@ -306,21 +482,18 @@ func newSteerBirdRig(t *testing.T, shell []string, env, bird map[string]string) 
 		done: make(chan struct{}),
 	}
 	bin := filepath.Join(dir, "bin")
-	for _, d := range []string{bin, filepath.Join(dir, "bird")} {
+	for _, d := range []string{bin, filepath.Join(dir, "bird"), filepath.Join(dir, "net")} {
 		if err := os.Mkdir(d, 0o755); err != nil {
 			t.Fatal(err)
 		}
 	}
-	for name, body := range map[string]string{
-		"sleep": fmt.Sprintf(steerFakeSleep, dir, os.Getpid()),
-		"curl":  fmt.Sprintf(steerFakeCurl, dir, tools["curl"]),
-		"grep":  fmt.Sprintf(steerFakeGrep, dir, tools["grep"]),
-		"birdc": fmt.Sprintf(steerFakeBirdc, dir),
-	} {
-		if err := os.WriteFile(filepath.Join(bin, name), []byte(body), 0o755); err != nil {
-			t.Fatal(err)
-		}
-	}
+	steerBirdFakes(t, bin, map[string]string{
+		"sleep": fmt.Sprintf(steerFakeSleep, os.Getpid()),
+		"curl":  fmt.Sprintf(steerFakeCurl, tools["curl"]),
+		"grep":  fmt.Sprintf(steerFakeGrep, tools["grep"]),
+		"sed":   fmt.Sprintf(steerFakeSed, tools["sed"], tools["sed"]),
+		"birdc": steerFakeBirdc,
+	})
 	fifo := filepath.Join(dir, "release")
 	if err := syscall.Mkfifo(fifo, 0o600); err != nil {
 		t.Fatal(err)
@@ -351,7 +524,7 @@ func newSteerBirdRig(t *testing.T, shell []string, env, bird map[string]string) 
 		"STATUS_LISTEN": r.addr(),
 	}
 	maps.Copy(r.env, env)
-	r.setOwner(0)
+	r.setOwner(steerOwnerRow{addr: r.readAddr(), uid: 0})
 	if len(shell) == 0 {
 		r.cmd = exec.Command(steerBirdScript)
 	} else {
@@ -377,12 +550,32 @@ func newSteerBirdRig(t *testing.T, shell []string, env, bird map[string]string) 
 		if e := r.file("stderr"); e != "" {
 			t.Errorf("kapkan-steer-bird wrote to stderr, which stays empty:\n%s", e)
 		}
+		if s := r.file("stray.log"); s != "" {
+			t.Errorf("kapkan-steer-bird grepped the kernel's tables for something other than :443 (the look reads them with sed):\n%s", s)
+		}
 	})
 	return r
 }
 
 // addr is the fake /steer's host:port.
 func (r *steerBirdRig) addr() string { return r.srv.Listener.Addr().String() }
+
+// listenOn moves the fake /steer to addr, on a port of its own, before start.
+// It returns the error, and the fake stays where it was, on a box that cannot
+// listen there: macOS has 127.0.0.1 alone of 127.0.0.0/8.
+func (r *steerBirdRig) listenOn(addr netip.Addr) error {
+	l, err := net.Listen("tcp", netip.AddrPortFrom(addr, 0).String())
+	if err != nil {
+		return err
+	}
+	r.srv.Close()
+	r.srv = httptest.NewUnstartedServer(http.HandlerFunc(r.serve))
+	_ = r.srv.Listener.Close()
+	r.srv.Listener = l
+	r.srv.Start()
+	r.t.Cleanup(r.srv.Close)
+	return nil
+}
 
 // serve is the fake GET /steer. It records the read, in queries and in
 // events.log, before it answers.
@@ -516,7 +709,8 @@ func (r *steerBirdRig) start() {
 // next releases the round the script waits in (none before round 1), then
 // polls `round` every 5 ms until the next one has ended: the script back in
 // the fake sleep. It fails the test, with the script's stdout and stderr, when
-// the script exits first or after 30 s.
+// the script exits first or after 30 s, and when the round did not look once
+// before it read (checkLook).
 func (r *steerBirdRig) next() {
 	r.t.Helper()
 	deadline := time.Now().Add(30 * time.Second)
@@ -529,6 +723,7 @@ func (r *steerBirdRig) next() {
 		switch {
 		case n == want:
 			r.round = want
+			r.checkLook()
 			return
 		case n > want:
 			r.t.Fatalf("round %d ended while the test waited for round %d", n, want)
@@ -542,6 +737,46 @@ func (r *steerBirdRig) next() {
 			r.t.Fatalf("round %d did not end within 30 s\nstdout:\n%s\nstderr:\n%s", want, r.file("stdout"), r.file("stderr"))
 		}
 		time.Sleep(5 * time.Millisecond)
+	}
+}
+
+// checkLook fails the test unless the round just ended looked once, whatever
+// its answers, before its first read: the look's seds (steerBirdLook), each
+// once and in order, and no read of GET /steer ahead of any of them. A sed
+// that fails is run again for its stderr, so a failing table is read twice,
+// and the look stops there. It reads events.log on its own offset, apart
+// from events().
+func (r *steerBirdRig) checkLook() {
+	r.t.Helper()
+	raw := r.file("events.log")
+	off := r.offsets["<look>"]
+	r.offsets["<look>"] = len(raw)
+	events := steerBirdSplit(raw[off:])
+	var seds []string
+	firstRead, lastSed := -1, -1
+	for i, e := range events {
+		switch {
+		case strings.HasPrefix(e, "sed "):
+			seds = append(seds, strings.TrimPrefix(e, "sed "))
+			lastSed = i
+		case strings.HasPrefix(e, "read ") && firstRead < 0:
+			firstRead = i
+		}
+	}
+	want := steerBirdLook(r.port())
+	if r.unreadable != "" {
+		for i, read := range want {
+			if r.unreadable == "*" || strings.HasSuffix(read, "/proc/net/"+r.unreadable) {
+				want = append(slices.Clone(want[:i+1]), read)
+				break
+			}
+		}
+	}
+	if !slices.Equal(seds, want) {
+		r.t.Errorf("round %d: the look's reads of the kernel's tables, one look a round:\n got %q\nwant %q", r.round, seds, want)
+	}
+	if firstRead >= 0 && firstRead < lastSed {
+		r.t.Errorf("round %d: GET /steer was read before the round's look:\n%s", r.round, strings.Join(events, "\n"))
 	}
 }
 
@@ -668,39 +903,198 @@ func (r *steerBirdRig) port() int {
 	return port
 }
 
-// setOwner is what the kernel's tables list on status_listen's port from the
-// next owner read on: a LISTEN row for each uid, in order, with grep's exit 0,
-// or no row and exit 1 when uids is empty. newSteerBirdRig sets one row of
-// uid 0, as kapkan-edge.service (User=root) listens.
-func (r *steerBirdRig) setOwner(uids ...int) {
-	r.t.Helper()
-	var rows strings.Builder
-	for i, uid := range uids {
-		// sl, local and remote address, state (0A: LISTEN), tx:rx queue,
-		// timer, retransmits, uid, timeout, inode and the rest.
-		fmt.Fprintf(&rows, "%4d: 0100007F:%04X 00000000:0000 0A 00000000:00000000 00:00000000 00000000 %5d        0 %d 1 0000000000000000 100 0 0 10 0\n", i, r.port(), uid, 31000+i)
+// readAddr is the address the script's reads go to: STATUS_LISTEN's, or
+// 127.0.0.1 for a wildcard, however written, and for the script's default
+// (STATUS_LISTEN empty).
+func (r *steerBirdRig) readAddr() netip.Addr {
+	host, _, _ := net.SplitHostPort(r.env["STATUS_LISTEN"])
+	if a, err := netip.ParseAddr(host); err == nil && !a.IsUnspecified() {
+		return a
 	}
-	rc := 0
-	if len(uids) == 0 {
-		rc = 1
-	}
-	r.write("owner.rows", rows.String())
-	if err := os.Remove(filepath.Join(r.dir, "owner.err")); err != nil && !errors.Is(err, os.ErrNotExist) {
-		r.t.Fatal(err)
-	}
-	r.write("owner.rc", strconv.Itoa(rc))
+	return netip.MustParseAddr("127.0.0.1")
 }
 
-// setOwnerUnreadable makes the owner read fail from the next one on, as on
-// tables that cannot be read: no row, stderr, and grep's exit 2.
-func (r *steerBirdRig) setOwnerUnreadable(stderr string) {
+// statusListen is status_listen as the script names it in its lines:
+// STATUS_LISTEN as written, or 127.0.0.1 and its port where the reads go
+// there.
+func (r *steerBirdRig) statusListen() string {
+	if r.readAddr() != netip.MustParseAddr("127.0.0.1") {
+		return r.env["STATUS_LISTEN"]
+	}
+	return net.JoinHostPort("127.0.0.1", strconv.Itoa(r.port()))
+}
+
+// steerOwnerRow is a LISTEN socket on status_listen's port, as the kernel's
+// tables list it: its local address (IPv4 in tcp, IPv6 in tcp6), its
+// owner's uid, and whether the rig lists it late: after the table's first
+// row of another state, where a kernel never prints a listener.
+type steerOwnerRow struct {
+	addr netip.Addr
+	uid  int
+	late bool
+}
+
+// steerOwn is a row on addr, an IP address, owned by uid.
+func steerOwn(addr string, uid int) steerOwnerRow {
+	return steerOwnerRow{addr: netip.MustParseAddr(addr), uid: uid}
+}
+
+// steerLate is steerOwn's row, listed late.
+func steerLate(addr string, uid int) steerOwnerRow {
+	row := steerOwn(addr, uid)
+	row.late = true
+	return row
+}
+
+// steerKernelAddr is a as the kernel's TCP tables print it: each 32-bit word
+// as the CPU holds it, in order (%08X), 8 digits for IPv4 and 32 for IPv6.
+func steerKernelAddr(a netip.Addr, order binary.ByteOrder) string {
+	b := a.AsSlice()
+	var s strings.Builder
+	for i := 0; i < len(b); i += 4 {
+		fmt.Fprintf(&s, "%08X", order.Uint32(b[i:i+4]))
+	}
+	return s.String()
+}
+
+// steerSocket is a row of the kernel's TCP tables: its local and remote
+// address, its state (0A LISTEN, 01 ESTABLISHED, 06 TIME_WAIT) and its
+// owner's uid.
+type steerSocket struct {
+	local, remote netip.AddrPort
+	state         string
+	uid           int
+}
+
+// listener is row as the tables list it, on status_listen's port.
+func (r *steerBirdRig) listener(row steerOwnerRow) steerSocket {
+	remote := netip.IPv4Unspecified()
+	if row.addr.Is6() {
+		remote = netip.IPv6Unspecified()
+	}
+	return steerSocket{netip.AddrPortFrom(row.addr, uint16(r.port())), netip.AddrPortFrom(remote, 0), "0A", row.uid}
+}
+
+// steerConnections are the sockets of other states that the rig lists after
+// the listeners, as on a box that carries traffic, some on status_listen's
+// port: reads of kapkan edge.
+func steerConnections(port uint16) []steerSocket {
+	at := func(addr string, port uint16) netip.AddrPort {
+		return netip.AddrPortFrom(netip.MustParseAddr(addr), port)
+	}
+	return []steerSocket{
+		{at("127.0.0.1", port), at("127.0.0.1", 41000), "01", 0},
+		{at("127.0.0.1", 41000), at("127.0.0.1", port), "01", 0},
+		{at("127.0.0.1", port), at("127.0.0.1", 41001), "06", 0},
+		{at("192.0.2.10", 443), at("198.51.100.7", 50000), "01", 33},
+		{at("192.0.2.10", 443), at("198.51.100.8", 50001), "06", 0},
+		{at("::1", port), at("::1", 41002), "01", 0},
+		{at("2001:db8::10", 443), at("2001:db8:1::7", 50002), "01", 33},
+		{at("::ffff:192.0.2.10", 443), at("::ffff:198.51.100.9", 50003), "06", 0},
+	}
+}
+
+// steerTableRows is sockets as the kernel prints them in /proc/net/tcp or
+// tcp6, numbered from 0, each address in this host's byte order (the script
+// reads that order from /sys/kernel/cpu_byteorder, and takes little-endian
+// where there is no such file: macOS, which runs little-endian only): sl,
+// local and remote address, state, tx:rx queue, timer, retransmits, uid,
+// timeout, inode and the rest.
+func steerTableRows(sockets []steerSocket) string {
+	var b strings.Builder
+	for i, s := range sockets {
+		fmt.Fprintf(&b, "%4d: %s:%04X %s:%04X %s 00000000:00000000 00:00000000 00000000 %5d        0 %d 1 0000000000000000 100 0 0 10 0\n",
+			i, steerKernelAddr(s.local.Addr(), binary.NativeEndian), s.local.Port(),
+			steerKernelAddr(s.remote.Addr(), binary.NativeEndian), s.remote.Port(), s.state, s.uid, 31000+i)
+	}
+	return b.String()
+}
+
+// writeTables writes the kernel's TCP tables as the fake sed reads them,
+// F/net/tcp and F/net/tcp6. Each holds the kernel's header line, then its
+// share of rows that are not late (IPv4 in tcp, IPv6 in tcp6) in order,
+// then steerConnections, then its late rows. On a host without
+// /proc/net/tcp6 (macOS) the script reads tcp alone, so there the rig
+// writes every row into tcp, in the same order: the IPv6 cases then run
+// there too.
+func (r *steerBirdRig) writeTables(rows []steerOwnerRow) {
 	r.t.Helper()
-	r.write("owner.rows", "")
+	split := steerBirdHasTCP6()
+	which := func(a netip.Addr) int {
+		if a.Is6() && split {
+			return 1
+		}
+		return 0
+	}
+	var listeners, others, late [2][]steerSocket
+	for _, row := range rows {
+		t := which(row.addr)
+		if row.late {
+			late[t] = append(late[t], r.listener(row))
+		} else {
+			listeners[t] = append(listeners[t], r.listener(row))
+		}
+	}
+	for _, c := range steerConnections(uint16(r.port())) {
+		t := which(c.local.Addr())
+		others[t] = append(others[t], c)
+	}
+	headers := [2]string{
+		"  sl  local_address rem_address   st tx_queue rx_queue tr tm->when retrnsmt   uid  timeout inode\n",
+		"  sl  local_address                         remote_address                        st tx_queue rx_queue tr tm->when retrnsmt   uid  timeout inode\n",
+	}
+	for t, name := range []string{"tcp", "tcp6"} {
+		path := filepath.Join("net", name)
+		if t == 1 && !split {
+			if err := os.Remove(filepath.Join(r.dir, path)); err != nil && !errors.Is(err, os.ErrNotExist) {
+				r.t.Fatal(err)
+			}
+			continue
+		}
+		r.write(path, headers[t]+steerTableRows(slices.Concat(listeners[t], others[t], late[t])))
+	}
+}
+
+// setOwner is what the kernel's tables list from the next look on: rows, the
+// listeners on status_listen's port, in order (writeTables), in tables that
+// read. newSteerBirdRig sets one row of uid 0 on the rig's own read address,
+// as kapkan-edge.service (User=root) listens.
+func (r *steerBirdRig) setOwner(rows ...steerOwnerRow) {
+	r.t.Helper()
+	r.writeTables(rows)
+	for _, name := range []string{"owner.err", "owner.rows", "owner.only"} {
+		if err := os.Remove(filepath.Join(r.dir, name)); err != nil && !errors.Is(err, os.ErrNotExist) {
+			r.t.Fatal(err)
+		}
+	}
+	r.write("owner.rc", "0")
+	r.unreadable = ""
+}
+
+// setOwnerUnreadable makes the look's sed of table ("tcp" or "tcp6"; "" for
+// every table) fail from the next look on, as on a table that cannot be
+// read: it prints stderr, then rows on stdout as if read before it failed,
+// and exits 2. Any other table reads as setOwner last wrote it.
+func (r *steerBirdRig) setOwnerUnreadable(table, stderr string, rows ...steerOwnerRow) {
+	r.t.Helper()
+	var printed []steerSocket
+	for _, row := range rows {
+		printed = append(printed, r.listener(row))
+	}
+	r.write("owner.rows", steerTableRows(printed))
 	r.write("owner.err", stderr+"\n")
+	r.unreadable = "*"
+	if table != "" {
+		r.write("owner.only", table)
+		r.unreadable = table
+	} else if err := os.Remove(filepath.Join(r.dir, "owner.only")); err != nil && !errors.Is(err, os.ErrNotExist) {
+		r.t.Fatal(err)
+	}
 	r.write("owner.rc", "2")
 }
 
-// owners is owner.log since the last owners(): the owner read's arguments.
+// owners is owner.log since the last owners(): the arguments of each sed
+// that read the kernel's tables to look at who holds the read address.
 func (r *steerBirdRig) owners() []string { return r.fresh("owner.log") }
 
 // birdState is protocol p's state in the fake bird: "up" or "down".
@@ -725,16 +1119,17 @@ func (r *steerBirdRig) birdDown(on bool) {
 // birdOnce makes birdc's next call print reply on stderr and exit 1.
 func (r *steerBirdRig) birdOnce(reply string) { r.write("birdc.once", reply+"\n") }
 
-// barePath replaces PATH with one directory holding the real sed, tr, cut,
-// cat and mv and the named fakes, and nothing else: no system directory,
-// where a real birdc or curl may live.
+// barePath replaces PATH with one directory holding the real tr, cut, cat
+// and mv, the fake sed (the real one for all but the kernel's tables) and the
+// named fakes, and nothing else: no system directory, where a real birdc or
+// curl may live.
 func (r *steerBirdRig) barePath(fakes ...string) {
 	r.t.Helper()
 	bare := filepath.Join(r.dir, "bare")
 	if err := os.Mkdir(bare, 0o755); err != nil {
 		r.t.Fatal(err)
 	}
-	for _, tool := range []string{"sed", "tr", "cut", "cat", "mv"} {
+	for _, tool := range []string{"tr", "cut", "cat", "mv"} {
 		path, err := exec.LookPath(tool)
 		if err != nil {
 			r.t.Fatalf("%s is not installed", tool)
@@ -743,7 +1138,7 @@ func (r *steerBirdRig) barePath(fakes ...string) {
 			r.t.Fatal(err)
 		}
 	}
-	for _, fake := range fakes {
+	for _, fake := range append([]string{"sed"}, fakes...) {
 		if err := os.Symlink(filepath.Join(r.dir, "bin", fake), filepath.Join(bare, fake)); err != nil {
 			r.t.Fatal(err)
 		}
@@ -880,13 +1275,9 @@ func TestSteerBirdAnswers(t *testing.T) {
 			}
 			steerBirdWant(t, what+": reads", r.reads(), read)
 			steerBirdWant(t, what+": probes", r.probes(), steerBirdProbe)
-			// Who holds status_listen's port is looked up for a definite
-			// answer only.
-			var owner []string
-			if len(row.calls) > 0 {
-				owner = []string{steerBirdOwnerRead(r.port())}
-			}
-			steerBirdWant(t, what+": owner reads", r.owners(), owner...)
+			// Who holds the read address is looked up once a round, whatever
+			// the answer: a repeat and a hold as much as a change.
+			steerBirdWant(t, what+": looks", r.owners(), steerBirdLook(r.port())...)
 		}
 		steerBirdWant(t, "table reads (the probe never refused)", r.tables())
 	})
@@ -1083,7 +1474,8 @@ func TestSteerBirdSafety(t *testing.T) {
 		}
 
 		// Three in a row: it fires on the third, for every protocol, and
-		// disables them before it reads; the 200 changes nothing then.
+		// disables them before it looks and reads; the 200 changes nothing
+		// then.
 		r.setTables(1, "")
 		round(7, enable1, "<6>safety state=clear")
 		round(7, enable1)
@@ -1092,9 +1484,10 @@ func TestSteerBirdSafety(t *testing.T) {
 			"<5>safety state=fired probe=refused listener=none periods=3",
 			"<5>withdraw 192.0.2.10 protocol=vip1 cause=safety bird=disabled",
 			"<5>withdraw 192.0.2.11 protocol=vip2 cause=safety bird=disabled")
-		steerBirdWant(t, "the round it fires: events", r.events(),
-			"birdc disable vip1", "birdc disable vip2",
-			"read vip=192.0.2.10&consumer=kapkan-steer-bird&dry=0", "read vip=192.0.2.11&dry=1")
+		steerBirdWant(t, "the round it fires: events", r.events(), slices.Concat(
+			[]string{"birdc disable vip1", "birdc disable vip2"},
+			steerBirdLookEvents(r.port()),
+			[]string{"read vip=192.0.2.10&consumer=kapkan-steer-bird&dry=0", "read vip=192.0.2.11&dry=1"})...)
 		round(7, []string{"disable vip1", "disable vip2"})
 
 		// :443 answers again.
@@ -1150,8 +1543,10 @@ func TestSteerBirdSlowNode(t *testing.T) {
 			"<5>withdraw 192.0.2.10 protocol=p1 cause=safety bird=disabled",
 			"<5>withdraw 192.0.2.11 protocol=p2 cause=safety bird=disabled",
 			"<5>withdraw 192.0.2.12 protocol=p3 cause=safety bird=disabled")
-		steerBirdWant(t, "round 3: events", r.events(),
-			"birdc disable p1", "birdc disable p2", "birdc disable p3", "read vip=192.0.2.10&dry=1")
+		steerBirdWant(t, "round 3: events", r.events(), slices.Concat(
+			[]string{"birdc disable p1", "birdc disable p2", "birdc disable p3"},
+			steerBirdLookEvents(r.port()),
+			[]string{"read vip=192.0.2.10&dry=1"})...)
 	})
 }
 
@@ -1206,99 +1601,565 @@ func TestSteerBirdTargets(t *testing.T) {
 	})
 }
 
-// The script acts on an answer only while root holds status_listen's port,
-// as kapkan-edge.service runs kapkan edge: the port is unprivileged, and
-// while kapkan edge is stopped any local user could bind it and answer. It
-// looks once a round, at the round's first definite answer and before any
-// birdc. Otherwise every address holds, those after the first unasked, with
-// one line naming what holds the port, and the reads go anonymous. The :443
-// safety does not wait for it.
+// The script reads kapkan edge only in a round whose look finds root on the
+// address its reads go to, as kapkan-edge.service runs kapkan edge, and no
+// other user there: status_listen's port is unprivileged, and while kapkan
+// edge is stopped any local user could bind that address and answer. A
+// listener counts on the read address itself; for an IPv4 read on 0.0.0.0,
+// and on both mapped into IPv6; on :: for an IPv6 read or a wildcard
+// STATUS_LISTEN (read on 127.0.0.1, where kapkan edge's one dual-stack
+// socket is listed as ::); nowhere else on the port. Another user's
+// listener on a counted address holds, even beside root's, but for another
+// user's :: under a wildcard while root listens on an IPv4 or mapped address
+// of the port: the kernel then lets that user listen on :: for IPv6 alone,
+// which takes none of the reads. Root is uid 0 alone. A round that holds
+// reads nothing: every address holds unasked, under one line naming what
+// the tables list instead. The look reads each table's leading listeners
+// alone. The :443 safety does not wait for it.
 func TestSteerBirdOwner(t *testing.T) {
 	steerBirdEach(t, func(t *testing.T, shell []string) {
 		const a1, a2 = "192.0.2.10", "192.0.2.11"
 		const named1, named2 = "vip=192.0.2.10&consumer=kapkan-steer-bird&dry=0", "vip=192.0.2.11&consumer=kapkan-steer-bird&dry=0"
 		const anon1, anon2 = "vip=192.0.2.10&dry=1", "vip=192.0.2.11&dry=1"
+		// once runs one round against the tables' rows, with a first answer,
+		// 200 announce. STATUS_LISTEN is listen, an address as written ("" for
+		// a bare port), with the fake's port, and the fake listens where the
+		// reads go. A box that cannot listen there skips a case that reads,
+		// and runs one that holds: a round that holds reads nothing. held is
+		// what the hold line names, "" when the answer applies. Each runs a rig
+		// of its own, in parallel, at most steerBirdSlots at once.
+		once := func(t *testing.T, listen, held string, rows ...steerOwnerRow) {
+			t.Helper()
+			t.Parallel()
+			steerBirdSlot(t)
+			r := newSteerBirdRig(t, shell, map[string]string{"DRY": "0", "STEER_MAP": a1 + "=vip1"}, map[string]string{"vip1": "down"})
+			_, port, err := net.SplitHostPort(r.addr())
+			if err != nil {
+				t.Fatal(err)
+			}
+			r.env["STATUS_LISTEN"] = net.JoinHostPort(listen, port)
+			if read := r.readAddr(); read != netip.MustParseAddr("127.0.0.1") {
+				if err := r.listenOn(read); err == nil {
+					_, port, _ = net.SplitHostPort(r.addr())
+					r.env["STATUS_LISTEN"] = net.JoinHostPort(listen, port)
+				} else if held == "" {
+					t.Skipf("the round reads %s, where this box cannot listen: %v", read, err)
+				}
+			}
+			r.setOwner(rows...)
+			r.answer(a1, steerAns(200, a1, steer.StateAnnounce, steer.ReasonOK))
+			r.start()
+			calls, line, reads := []string{"show protocols vip1", "enable vip1"}, "<5>announce 192.0.2.10 protocol=vip1 reason=ok bird=enabled", []string{anon1}
+			if held != "" {
+				calls, line, reads = calls[:1], "<4>hold status_listen="+r.statusListen()+" "+held, nil
+			}
+			r.roundIs(calls, steerStartLine(0, 1, r.statusListen(), "default", a1+"=vip1"), "<6>bird 192.0.2.10 protocol=vip1 state=down", line)
+			steerBirdWant(t, "reads", r.reads(), reads...)
+			steerBirdWant(t, "looks", r.owners(), steerBirdLook(r.port())...)
+		}
+		t.Run("IPv4", func(t *testing.T) {
+			for _, c := range []struct {
+				name   string
+				listen string // STATUS_LISTEN's address
+				rows   []steerOwnerRow
+				held   string
+			}{
+				{"root on the read address", "127.0.0.1", []steerOwnerRow{steerOwn("127.0.0.1", 0)}, ""},
+				{"root on 0.0.0.0", "127.0.0.1", []steerOwnerRow{steerOwn("0.0.0.0", 0)}, ""},
+				// An IPv6 socket on a mapped address, listed in tcp6, takes the
+				// IPv4 address's connections: root there keeps every other
+				// user off it, and another user there gets the reads.
+				{"root on ::ffff:127.0.0.1", "127.0.0.1", []steerOwnerRow{steerOwn("::ffff:127.0.0.1", 0)}, ""},
+				{"root on ::ffff:0.0.0.0", "127.0.0.1", []steerOwnerRow{steerOwn("::ffff:0.0.0.0", 0)}, ""},
+				{"another user on ::ffff:127.0.0.1", "127.0.0.1", []steerOwnerRow{steerOwn("::ffff:127.0.0.1", 65534)}, "owner_uid=65534 not_root"},
+				{"another user on ::ffff:0.0.0.0", "127.0.0.1", []steerOwnerRow{steerOwn("::ffff:0.0.0.0", 65534)}, "owner_uid=65534 not_root"},
+				{"root beside another user on another address", "127.0.0.1", []steerOwnerRow{steerOwn("127.0.0.2", 65534), steerOwn("127.0.0.1", 0)}, ""},
+				{"another user on the read address", "127.0.0.1", []steerOwnerRow{steerOwn("127.0.0.1", 65534)}, "owner_uid=65534 not_root"},
+				// A system account is another user too: root is uid 0 alone.
+				{"uid 1 on the read address", "127.0.0.1", []steerOwnerRow{steerOwn("127.0.0.1", 1)}, "owner_uid=1 not_root"},
+				{"uid 33 on the read address", "127.0.0.1", []steerOwnerRow{steerOwn("127.0.0.1", 33)}, "owner_uid=33 not_root"},
+				{"uid 1 on 0.0.0.0 beside root on the read address", "127.0.0.1", []steerOwnerRow{steerOwn("127.0.0.1", 0), steerOwn("0.0.0.0", 1)}, "owner_uid=1 not_root"},
+				{"uid 33 on the read address beside root on another address", "127.0.0.1", []steerOwnerRow{steerOwn("127.0.0.2", 0), steerOwn("127.0.0.1", 33)}, "owner_uid=33 not_root"},
+				// A root daemon on another address of the port leaves the read
+				// address to anyone (bacula-fd's default port is 9102 too).
+				{"root on another address only", "127.0.0.1", []steerOwnerRow{steerOwn("127.0.0.2", 0)}, "owner=other_address"},
+				{"root on another address, a user on the read address", "127.0.0.1", []steerOwnerRow{steerOwn("127.0.0.2", 0), steerOwn("127.0.0.1", 1000)}, "owner_uid=1000 not_root"},
+				// Another dotted read address counts for itself, never for
+				// 127.0.0.1. The cases that read need it local: Linux has all of
+				// 127.0.0.0/8, macOS 127.0.0.1 alone.
+				{"root on the read address 127.0.0.2", "127.0.0.2", []steerOwnerRow{steerOwn("127.0.0.2", 0)}, ""},
+				{"root on ::ffff:127.0.0.2 for 127.0.0.2", "127.0.0.2", []steerOwnerRow{steerOwn("::ffff:127.0.0.2", 0)}, ""},
+				{"root on 0.0.0.0 for 127.0.0.2", "127.0.0.2", []steerOwnerRow{steerOwn("0.0.0.0", 0)}, ""},
+				{"another user on ::ffff:127.0.0.2 for 127.0.0.2", "127.0.0.2", []steerOwnerRow{steerOwn("::ffff:127.0.0.2", 65534)}, "owner_uid=65534 not_root"},
+				{"root on 127.0.0.1 only for 127.0.0.2", "127.0.0.2", []steerOwnerRow{steerOwn("127.0.0.1", 0)}, "owner=other_address"},
+				// Never :: for a dotted address: kapkan edge listening there is
+				// in tcp, a root listener on :: may take IPv6 alone, and beside
+				// kapkan edge any user may listen on [::] for IPv6 alone, which
+				// gets none of the reads.
+				{"root on :: for 127.0.0.1", "127.0.0.1", []steerOwnerRow{steerOwn("::", 0)}, "owner=other_address"},
+				{"root on ::1 for 127.0.0.1", "127.0.0.1", []steerOwnerRow{steerOwn("::1", 0)}, "owner=other_address"},
+				{"root on the read address, a user on :: for 127.0.0.1", "127.0.0.1", []steerOwnerRow{steerOwn("127.0.0.1", 0), steerOwn("::", 65534)}, ""},
+				// A wildcard is read on 127.0.0.1, and kapkan edge listens on it
+				// as one dual-stack socket, which tcp6 lists as ::.
+				{"root on :: for 0.0.0.0", "0.0.0.0", []steerOwnerRow{steerOwn("::", 0)}, ""},
+				{"root on :: for a bare port", "", []steerOwnerRow{steerOwn("::", 0)}, ""},
+				{"root on :: for [::]", "::", []steerOwnerRow{steerOwn("::", 0)}, ""},
+				{"root on 0.0.0.0 for [::]", "::", []steerOwnerRow{steerOwn("0.0.0.0", 0)}, ""},
+				{"root on 127.0.0.1 for a bare port", "", []steerOwnerRow{steerOwn("127.0.0.1", 0)}, ""},
+				{"root on other addresses for 0.0.0.0", "0.0.0.0", []steerOwnerRow{steerOwn("127.0.0.2", 0), steerOwn("::1", 0)}, "owner=other_address"},
+				// Another user where the reads go, beside a root :: that is not
+				// kapkan edge's (a root [::] that takes IPv6 alone, as nginx's
+				// ipv6only=on): it holds, whichever row the tables list first.
+				{"root on ::, a user on 127.0.0.1, for 0.0.0.0", "0.0.0.0", []steerOwnerRow{steerOwn("::", 0), steerOwn("127.0.0.1", 65534)}, "owner_uid=65534 not_root"},
+				{"root on ::, a user on 0.0.0.0, for a bare port", "", []steerOwnerRow{steerOwn("::", 0), steerOwn("0.0.0.0", 65534)}, "owner_uid=65534 not_root"},
+				{"root on ::, a user on ::ffff:127.0.0.1, for [::]", "::", []steerOwnerRow{steerOwn("::", 0), steerOwn("::ffff:127.0.0.1", 65534)}, "owner_uid=65534 not_root"},
+				{"root on ::, a user on ::ffff:0.0.0.0, for 0.0.0.0", "0.0.0.0", []steerOwnerRow{steerOwn("::", 0), steerOwn("::ffff:0.0.0.0", 65534)}, "owner_uid=65534 not_root"},
+				{"a user on 127.0.0.1 listed before root on ::, for 0.0.0.0", "0.0.0.0", []steerOwnerRow{steerOwn("127.0.0.1", 65534), steerOwn("::", 0)}, "owner_uid=65534 not_root"},
+				{"two users beside root on ::, for 0.0.0.0", "0.0.0.0", []steerOwnerRow{steerOwn("::", 0), steerOwn("127.0.0.1", 1000), steerOwn("0.0.0.0", 65534)}, "owner_uid=1000 not_root"},
+				{"nothing on the port", "127.0.0.1", nil, "owner=none"},
+				// Each table is read up to its first row that is not a listener,
+				// where the kernel's listeners end: a row after it is never
+				// seen. A kernel never lists one there; the rig does, to show it.
+				{"root's row only after the listeners", "127.0.0.1", []steerOwnerRow{steerLate("127.0.0.1", 0)}, "owner=none"},
+				{"root's row after the listeners, root on another address", "127.0.0.1", []steerOwnerRow{steerOwn("127.0.0.2", 0), steerLate("127.0.0.1", 0)}, "owner=other_address"},
+				{"root's row on :: after the listeners, for a bare port", "", []steerOwnerRow{steerLate("::", 0)}, "owner=none"},
+				{"a user's row after the listeners, beside root's", "127.0.0.1", []steerOwnerRow{steerOwn("127.0.0.1", 0), steerLate("127.0.0.1", 65534)}, ""},
+			} {
+				t.Run(c.name, func(t *testing.T) { once(t, c.listen, c.held, c.rows...) })
+			}
+		})
+		t.Run("wildcard", func(t *testing.T) {
+			// A wildcard STATUS_LISTEN, however written, is read on 127.0.0.1,
+			// and :: counts for it. Beside kapkan edge on 127.0.0.1
+			// (the shipped status_listen) any user may listen on [::] for
+			// IPv6 alone, which takes none of the reads; beside a listener on
+			// an IPv4 address of the port, or a mapped one, the kernel refuses
+			// any other user a [::] that takes IPv4 too, whichever binds first.
+			// So another user's :: does not count while root listens on such an
+			// address, and counts while root does not. The user's row is listed
+			// first: the rule does not hang on the order.
+			for _, w := range []struct{ name, listen string }{{"bare port", ""}, {"0.0.0.0", "0.0.0.0"}, {"[::]", "::"}, {"[::0]", "::0"}} {
+				for _, c := range []struct {
+					name string
+					rows []steerOwnerRow
+					held string
+				}{
+					{"root on 127.0.0.1, a user on ::", []steerOwnerRow{steerOwn("::", 65534), steerOwn("127.0.0.1", 0)}, ""},
+					{"root on 0.0.0.0, a user on ::", []steerOwnerRow{steerOwn("::", 65534), steerOwn("0.0.0.0", 0)}, ""},
+					{"root on ::ffff:127.0.0.1, a user on ::", []steerOwnerRow{steerOwn("::", 65534), steerOwn("::ffff:127.0.0.1", 0)}, ""},
+					{"root on ::ffff:0.0.0.0, a user on ::", []steerOwnerRow{steerOwn("::", 65534), steerOwn("::ffff:0.0.0.0", 0)}, ""},
+					// Root's IPv4 listener need not be where the reads go to
+					// keep the user's :: to IPv6; nor does it count there.
+					{"root on 127.0.0.2 only, a user on ::", []steerOwnerRow{steerOwn("::", 65534), steerOwn("127.0.0.2", 0)}, "owner=other_address"},
+					// With no root on an IPv4 or mapped address, the user's ::
+					// may take IPv4 too, and counts; root on an IPv6 address
+					// is no such listener.
+					{"a user on :: alone", []steerOwnerRow{steerOwn("::", 65534)}, "owner_uid=65534 not_root"},
+					{"root on ::1 only, a user on ::", []steerOwnerRow{steerOwn("::", 65534), steerOwn("::1", 0)}, "owner_uid=65534 not_root"},
+					// Root's, not a system account's.
+					{"uid 1 on 127.0.0.2, a user on ::", []steerOwnerRow{steerOwn("::", 65534), steerOwn("127.0.0.2", 1)}, "owner_uid=65534 not_root"},
+					{"root on ::, a user on 127.0.0.1", []steerOwnerRow{steerOwn("::", 0), steerOwn("127.0.0.1", 65534)}, "owner_uid=65534 not_root"},
+				} {
+					t.Run(w.name+"/"+c.name, func(t *testing.T) { once(t, w.listen, c.held, c.rows...) })
+				}
+			}
+		})
+		t.Run("IPv6", func(t *testing.T) {
+			// STATUS_LISTEN=[::1]:PORT: root there or on ::, and never on
+			// 0.0.0.0 or a mapped address, which keep no one off an IPv6
+			// address and get none of its reads. Another user's :: counts
+			// whoever else listens: it takes the reads to ::1, IPv6 alone or
+			// not.
+			for _, c := range []struct {
+				name string
+				rows []steerOwnerRow
+				held string
+			}{
+				{"root on the read address", []steerOwnerRow{steerOwn("::1", 0)}, ""},
+				{"root on ::", []steerOwnerRow{steerOwn("::", 0)}, ""},
+				{"root on 0.0.0.0 only", []steerOwnerRow{steerOwn("0.0.0.0", 0)}, "owner=other_address"},
+				{"root on ::ffff:127.0.0.1 only", []steerOwnerRow{steerOwn("::ffff:127.0.0.1", 0)}, "owner=other_address"},
+				{"root on 0.0.0.0, a user on the read address", []steerOwnerRow{steerOwn("0.0.0.0", 0), steerOwn("::1", 65534)}, "owner_uid=65534 not_root"},
+				{"root on the read address, users on IPv4 wildcards", []steerOwnerRow{steerOwn("::1", 0), steerOwn("0.0.0.0", 65534), steerOwn("::ffff:0.0.0.0", 65534)}, ""},
+				{"root on the read address, a user on :: after it", []steerOwnerRow{steerOwn("::1", 0), steerOwn("::", 65534)}, "owner_uid=65534 not_root"},
+				{"root on 127.0.0.1, a user on ::", []steerOwnerRow{steerOwn("127.0.0.1", 0), steerOwn("::", 65534)}, "owner_uid=65534 not_root"},
+			} {
+				t.Run(c.name, func(t *testing.T) { once(t, "::1", c.held, c.rows...) })
+			}
+		})
+		t.Run("unreadable", func(t *testing.T) {
+			// A table that cannot be read holds. The reply is the failing sed's
+			// stderr alone, read again on that path: never a row it printed
+			// beside it. The look stops at the first table that fails.
+			r := newSteerBirdRig(t, shell, map[string]string{"DRY": "0", "STEER_MAP": a1 + "=vip1"}, map[string]string{"vip1": "down"})
+			held := "<4>hold status_listen=" + r.addr() + " "
+			r.answer(a1, steerAns(200, a1, steer.StateAnnounce, steer.ReasonOK))
+			r.setOwnerUnreadable("", "sed: /proc/net/tcp: Permission denied", steerOwn("127.0.0.1", 0))
+			r.start()
+			r.roundIs([]string{"show protocols vip1"}, steerStartLine(0, 1, r.addr(), "default", a1+"=vip1"),
+				"<6>bird 192.0.2.10 protocol=vip1 state=down", held+`tables_unreadable reply="sed: /proc/net/tcp: Permission denied"`)
+			steerBirdWant(t, "reads", r.reads())
+			tcp := steerBirdLookRead(r.port(), "tcp")
+			steerBirdWant(t, "looks", r.owners(), tcp, tcp)
+			if steerBirdHasTCP6() {
+				// tcp6 cannot be read while tcp can, and lists root on the
+				// read address: the same hold, in tcp6's words.
+				r.setOwner(steerOwn("127.0.0.1", 0))
+				r.setOwnerUnreadable("tcp6", "sed: /proc/net/tcp6: Permission denied", steerOwn("::", 0))
+				r.roundIs(nil, held+`tables_unreadable reply="sed: /proc/net/tcp6: Permission denied"`)
+				steerBirdWant(t, "reads", r.reads())
+				tcp6 := steerBirdLookRead(r.port(), "tcp6")
+				steerBirdWant(t, "looks", r.owners(), tcp, tcp6, tcp6)
+			} else {
+				t.Log("no /proc/net/tcp6 on this host: the script reads tcp alone, so a tcp6 that cannot be read is left to a Linux run")
+			}
+			r.setOwner(steerOwn("127.0.0.1", 0))
+			r.roundIs([]string{"enable vip1"}, "<5>announce 192.0.2.10 protocol=vip1 reason=ok bird=enabled")
+			steerBirdWant(t, "reads once the tables read", r.reads(), anon1)
+		})
 		t.Run("live", func(t *testing.T) {
 			r := newSteerBirdRig(t, shell, map[string]string{"DRY": "0", "STEER_MAP": a1 + "=vip1 " + a2 + "=vip2"}, map[string]string{"vip1": "down", "vip2": "down"})
 			r.answer(a1, steerAns(200, a1, steer.StateAnnounce, steer.ReasonOK))
 			r.answer(a2, steerAns(200, a2, steer.StateAnnounce, steer.ReasonOK))
 			held := "<4>hold status_listen=" + r.addr() + " "
-			look := steerBirdOwnerRead(r.port())
-			round := func(looks int, reads, calls []string, lines ...string) {
+			round := func(reads, calls []string, lines ...string) {
 				t.Helper()
 				r.roundIs(calls, lines...)
 				steerBirdWant(t, fmt.Sprintf("round %d: reads", r.round), r.reads(), reads...)
-				steerBirdWant(t, fmt.Sprintf("round %d: owner reads", r.round), r.owners(), slices.Repeat([]string{look}, looks)...)
 			}
 			r.start()
-			// Root holds it, as the rig's tables say until told otherwise: one
-			// look for two answers, after the first read and before its birdc.
-			round(1, []string{anon1, anon2}, []string{"show protocols vip1", "show protocols vip2", "enable vip1", "enable vip2"},
+			// Root holds it, as the rig's tables say until told otherwise. The
+			// first round looks before its first read, as every round does.
+			round([]string{anon1, anon2}, []string{"show protocols vip1", "show protocols vip2", "enable vip1", "enable vip2"},
 				steerStartLine(0, 1, r.addr(), "default", a1+"=vip1 "+a2+"=vip2"),
 				"<6>bird 192.0.2.10 protocol=vip1 state=down", "<6>bird 192.0.2.11 protocol=vip2 state=down",
 				"<5>announce 192.0.2.10 protocol=vip1 reason=ok bird=enabled", "<5>announce 192.0.2.11 protocol=vip2 reason=ok bird=enabled")
-			steerBirdWant(t, "round 1: events", r.events(), "birdc show protocols vip1", "birdc show protocols vip2",
-				"read "+anon1, "grep "+look, "birdc enable vip1", "read "+anon2, "birdc enable vip2")
+			steerBirdWant(t, "round 1: events", r.events(), slices.Concat(
+				[]string{"birdc show protocols vip1", "birdc show protocols vip2"},
+				steerBirdLookEvents(r.port()),
+				[]string{"read " + anon1, "birdc enable vip1", "read " + anon2, "birdc enable vip2"})...)
 
-			// Another user holds it: both hold, the second unasked, under one
-			// line that the next round does not repeat.
-			r.setOwner(65534)
-			round(1, []string{named1}, nil, held+"owner_uid=65534 not_root")
-			round(1, []string{anon1}, nil)
-			// Nothing listens there, or the tables cannot be read: a hold too.
+			// kapkan edge stopped, and another user listens on its address:
+			// every round looks, reads nothing and holds both addresses, under
+			// one line that the next round does not repeat.
+			r.setOwner(steerOwn("127.0.0.1", 65534))
+			r.answer(a1, steerAns(503, a1, steer.StateWithdraw, steer.ReasonRefused))
+			r.answer(a2, steerAns(503, a2, steer.StateWithdraw, steer.ReasonRefused))
+			round(nil, nil, held+"owner_uid=65534 not_root")
+			round(nil, nil)
+			// Nothing listens there, or the tables cannot be read: a hold too,
+			// under a new line.
 			r.setOwner()
-			round(1, []string{anon1}, nil, held+"owner=none")
-			r.setOwnerUnreadable("grep: /proc/net/tcp: Permission denied")
-			round(1, []string{anon1}, nil, held+`tables_unreadable reply="grep: /proc/net/tcp: Permission denied"`)
+			round(nil, nil, held+"owner=none")
+			r.setOwnerUnreadable("", "sed: /proc/net/tcp: Permission denied", steerOwn("::", 0))
+			round(nil, nil, held+`tables_unreadable reply="sed: /proc/net/tcp: Permission denied"`)
 
-			// Root beside another user: kapkan edge holds the port, and what
-			// binds another address of it changes nothing.
-			r.setOwner(65534, 0)
-			round(1, []string{anon1, named2}, []string{"enable vip1", "enable vip2"},
-				"<6>announce 192.0.2.10 protocol=vip1 reason=ok bird=already_enabled", "<6>announce 192.0.2.11 protocol=vip2 reason=ok bird=already_enabled")
-			round(1, []string{named1, named2}, []string{"enable vip1", "enable vip2"})
+			// Root back on the read address, beside another user on another
+			// address of the port: the held withdraw applies at once, read by
+			// name, as both answers named their address before.
+			r.setOwner(steerOwn("127.0.0.2", 65534), steerOwn("127.0.0.1", 0))
+			round([]string{named1, named2}, []string{"disable vip1", "disable vip2"},
+				"<5>withdraw 192.0.2.10 protocol=vip1 cause=kapkan verdict=withdraw reason=refused bird=disabled",
+				"<5>withdraw 192.0.2.11 protocol=vip2 cause=kapkan verdict=withdraw reason=refused bird=disabled")
+			round([]string{named1, named2}, []string{"disable vip1", "disable vip2"})
 
-			// kapkan edge does not answer: no look, and no line for the port.
-			r.setOwner(65534)
+			// kapkan edge does not answer: the rest hold unasked, and no line
+			// names the port.
 			r.answer(a1, steerFakeAnswer{kind: "hangup"})
-			round(0, []string{named1}, nil, "<4>hold 192.0.2.10 protocol=vip1 no_answer curl=52", "<4>hold 192.0.2.11 protocol=vip2 no_answer curl=52")
-			round(0, []string{named1}, nil)
+			round([]string{named1}, nil, "<4>hold 192.0.2.10 protocol=vip1 no_answer curl=52", "<4>hold 192.0.2.11 protocol=vip2 no_answer curl=52")
+			round([]string{named1}, nil)
 			for _, p := range []string{"vip1", "vip2"} {
-				if s := r.birdState(p); s != "up" {
-					t.Errorf("%s is %s; only root's rounds drove it, and they announced", p, s)
+				if s := r.birdState(p); s != "down" {
+					t.Errorf("%s is %s; the withdraw applied once root was back, and nothing drove it since", p, s)
 				}
 			}
 		})
 		t.Run("dry", func(t *testing.T) {
-			// The same look comes before a would_ line.
+			// DRY looks the same way, and holds before any would_ line.
 			r := newSteerBirdRig(t, shell, map[string]string{"STEER_MAP": a1 + "=vip1"}, nil)
 			r.answer(a1, steerAns(503, a1, steer.StateDrain, steer.ReasonDrained))
-			r.setOwner(1000)
+			r.setOwner(steerOwn("127.0.0.1", 1000))
 			r.start()
 			r.roundIs(nil, steerStartLine(1, 1, r.addr(), "default", a1+"=vip1"), "<4>hold status_listen="+r.addr()+" owner_uid=1000 not_root")
 			r.roundIs(nil)
-			r.setOwner(0)
+			steerBirdWant(t, "reads while another user listens", r.reads())
+			r.setOwner(steerOwn("127.0.0.1", 0))
 			r.roundIs(nil, "<5>would_withdraw 192.0.2.10 protocol=vip1 cause=kapkan verdict=drain reason=drained")
-			steerBirdWant(t, "owner reads", r.owners(), slices.Repeat([]string{steerBirdOwnerRead(r.port())}, 3)...)
+			r.roundIs(nil)
+			steerBirdWant(t, "reads once root is back", r.reads(), anon1, "vip=192.0.2.10&consumer=kapkan-steer-bird&dry=1")
+			steerBirdWant(t, "looks", r.owners(), slices.Repeat(steerBirdLook(r.port()), 4)...)
 			r.noBirdc()
 		})
 		t.Run("safety", func(t *testing.T) {
-			// The :443 safety fires whoever holds status_listen's port, and its
-			// round looks nothing up.
+			// The :443 safety fires whoever holds the read address, before the
+			// round's look; a look that does not find root then reads nothing.
 			r := newSteerBirdRig(t, shell, map[string]string{"DRY": "0", "STEER_MAP": a1 + "=vip1"}, map[string]string{"vip1": "up"})
 			r.answer(a1, steerAns(200, a1, steer.StateAnnounce, steer.ReasonOK))
-			r.setOwner(65534)
+			r.setOwner(steerOwn("127.0.0.1", 65534))
 			r.setProbe(7)
 			r.setTables(1, "")
 			r.start()
 			r.roundIs([]string{"show protocols vip1"}, steerStartLine(0, 1, r.addr(), "default", a1+"=vip1"),
 				"<6>bird 192.0.2.10 protocol=vip1 state=up", "<4>hold status_listen="+r.addr()+" owner_uid=65534 not_root")
 			r.roundIs(nil)
+			r.events()
 			r.roundIs([]string{"disable vip1"}, "<5>safety state=fired probe=refused listener=none periods=3",
 				"<5>withdraw 192.0.2.10 protocol=vip1 cause=safety bird=disabled")
-			look := steerBirdOwnerRead(r.port())
-			steerBirdWant(t, "owner reads", r.owners(), look, look)
+			steerBirdWant(t, "the round it fires: events", r.events(), append([]string{"birdc disable vip1"}, steerBirdLookEvents(r.port())...)...)
+			steerBirdWant(t, "reads", r.reads())
 		})
+	})
+}
+
+// Every round looks once, before it reads, whatever the answers: a repeat as
+// much as a change, a hold as much as an announce (checkLook checks every
+// lockstep round). The look reads each table's listeners alone, so a
+// box under a flood of connections pays its listeners for it. A round whose
+// look does not find root reads nothing: no verdict is re-applied on another
+// user's word, and no read is named for -wait that the consumer then holds.
+func TestSteerBirdLooks(t *testing.T) {
+	steerBirdEach(t, func(t *testing.T, shell []string) {
+		const a1, a2 = "192.0.2.10", "192.0.2.11"
+		const named1, named2 = "vip=192.0.2.10&consumer=kapkan-steer-bird&dry=0", "vip=192.0.2.11&consumer=kapkan-steer-bird&dry=0"
+		announce := func(a string) steerFakeAnswer { return steerAns(200, a, steer.StateAnnounce, steer.ReasonOK) }
+		withdraw := func(a string) steerFakeAnswer { return steerAns(503, a, steer.StateWithdraw, steer.ReasonRefused) }
+		// start runs the first round, whose answers apply as root listens on
+		// the read address, and leaves the logs behind it.
+		start := func(t *testing.T, r *steerBirdRig, mapping string) {
+			t.Helper()
+			r.start()
+			r.next()
+			if got := r.lines(); len(got) == 0 || got[0] != steerStartLine(0, 1, r.addr(), "default", mapping) {
+				t.Fatalf("round 1: lines %q, want the start line first", got)
+			}
+			r.calls()
+			r.reads()
+			r.events()
+		}
+		t.Run("every round", func(t *testing.T) {
+			r := newSteerBirdRig(t, shell, map[string]string{"DRY": "0", "STEER_MAP": a1 + "=vip1 " + a2 + "=vip2"}, map[string]string{"vip1": "down", "vip2": "up"})
+			look := steerBirdLookEvents(r.port())
+			r.answer(a1, announce(a1))
+			r.answer(a2, announce(a2))
+			start(t, r, a1+"=vip1 "+a2+"=vip2")
+			// The same answers, applied again every period: a look each time,
+			// first.
+			for range 3 {
+				r.roundIs([]string{"enable vip1", "enable vip2"})
+				steerBirdWant(t, fmt.Sprintf("round %d: events", r.round), r.events(), slices.Concat(look,
+					[]string{"read " + named1, "birdc enable vip1", "read " + named2, "birdc enable vip2"})...)
+			}
+			// Both change: still one look, before the first read.
+			r.answer(a1, withdraw(a1))
+			r.answer(a2, withdraw(a2))
+			r.roundIs([]string{"disable vip1", "disable vip2"},
+				"<5>withdraw 192.0.2.10 protocol=vip1 cause=kapkan verdict=withdraw reason=refused bird=disabled",
+				"<5>withdraw 192.0.2.11 protocol=vip2 cause=kapkan verdict=withdraw reason=refused bird=disabled")
+			steerBirdWant(t, "both change: events", r.events(), slices.Concat(look,
+				[]string{"read " + named1, "birdc disable vip1", "read " + named2, "birdc disable vip2"})...)
+			// A hold looks too.
+			r.answer(a1, steerAns(425, a1, steer.StateUnknown, steer.ReasonStale))
+			r.roundIs([]string{"disable vip2"}, "<6>hold 192.0.2.10 protocol=vip1 http=425 verdict=unknown reason=stale")
+			steerBirdWant(t, "a hold: events", r.events(), slices.Concat(look,
+				[]string{"read " + named1, "read " + named2, "birdc disable vip2"})...)
+		})
+		t.Run("a repeat waits for root", func(t *testing.T) {
+			// The announce applied while root listened. Then another user
+			// listens on the read address, and bird's protocol goes down
+			// (systemctl reload bird, or an operator's birdc disable): no
+			// round reads or runs birdc, so the announce is not applied again
+			// on that user's word, and the protocol stays down until root is
+			// back.
+			r := newSteerBirdRig(t, shell, map[string]string{"DRY": "0", "STEER_MAP": a1 + "=vip1"}, map[string]string{"vip1": "down"})
+			r.answer(a1, announce(a1))
+			start(t, r, a1+"=vip1")
+			r.setOwner(steerOwn("127.0.0.1", 65534))
+			r.setBird("vip1", "down")
+			r.roundIs(nil, "<4>hold status_listen="+r.addr()+" owner_uid=65534 not_root")
+			r.roundIs(nil)
+			r.roundIs(nil)
+			steerBirdWant(t, "reads while another user listens", r.reads())
+			if s := r.birdState("vip1"); s != "down" {
+				t.Errorf("vip1 is %s while another user listens on the read address; want down", s)
+			}
+			r.setOwner(steerOwn("127.0.0.1", 0))
+			r.roundIs([]string{"enable vip1"}, "<5>announce 192.0.2.10 protocol=vip1 reason=ok bird=enabled")
+			steerBirdWant(t, "reads once root is back", r.reads(), named1)
+		})
+		t.Run("status_listen moved", func(t *testing.T) {
+			// STATUS_LISTEN names 127.0.0.1, and kapkan edge now listens on a
+			// wildcard (edge.yaml's status_listen became 0.0.0.0:9102), which
+			// tcp6 lists as ::. A drain then is not read at all, so
+			// `kapkan edge -s drain -wait -consumer kapkan-steer-bird` cannot
+			// count it: the round holds as owner=other_address and runs no
+			// birdc.
+			r := newSteerBirdRig(t, shell, map[string]string{"DRY": "0", "STEER_MAP": a1 + "=vip1"}, map[string]string{"vip1": "down"})
+			r.answer(a1, announce(a1))
+			start(t, r, a1+"=vip1")
+			r.roundIs([]string{"enable vip1"})
+			steerBirdWant(t, "reads while root listens on 127.0.0.1", r.reads(), named1)
+			r.setOwner(steerOwn("::", 0))
+			r.answer(a1, steerAns(503, a1, steer.StateDrain, steer.ReasonDrained))
+			r.roundIs(nil, "<4>hold status_listen="+r.addr()+" owner=other_address")
+			r.roundIs(nil)
+			steerBirdWant(t, "reads with root on :: alone", r.reads())
+			if s := r.birdState("vip1"); s != "up" {
+				t.Errorf("vip1 is %s; the drain was never read, so want up", s)
+			}
+		})
+		t.Run("one hold line", func(t *testing.T) {
+			// Root gone, and the second address's verdict changes meanwhile:
+			// nothing is read, so nothing changes, and the hold is one line.
+			r := newSteerBirdRig(t, shell, map[string]string{"DRY": "0", "STEER_MAP": a1 + "=vip1 " + a2 + "=vip2"}, map[string]string{"vip1": "down", "vip2": "down"})
+			r.answer(a1, announce(a1))
+			r.answer(a2, announce(a2))
+			start(t, r, a1+"=vip1 "+a2+"=vip2")
+			r.setOwner(steerOwn("127.0.0.1", 65534))
+			r.roundIs(nil, "<4>hold status_listen="+r.addr()+" owner_uid=65534 not_root")
+			r.answer(a2, withdraw(a2))
+			r.roundIs(nil)
+			r.roundIs(nil)
+			steerBirdWant(t, "reads while another user listens", r.reads())
+			// Root back: the second address's withdraw applies.
+			r.setOwner(steerOwn("127.0.0.1", 0))
+			r.roundIs([]string{"enable vip1", "disable vip2"}, "<6>announce 192.0.2.10 protocol=vip1 reason=ok bird=already_enabled",
+				"<5>withdraw 192.0.2.11 protocol=vip2 cause=kapkan verdict=withdraw reason=refused bird=disabled")
+		})
+	})
+}
+
+// steerSpellDriver spells each argument with the script's helpers: 4:ADDR
+// with hex4, m:ADDR (an IPv4 address mapped into IPv6) with hex4in6, 6:ADDR
+// with hex6. It prints "ADDR SPELLING", with " mapped" after it where mapped
+// takes the spelling for an IPv4-mapped address, or "ADDR refused" when hex6
+// fails.
+const steerSpellDriver = `
+for a; do
+	case $a in
+	4:*) s=$(hex4 "${a#4:}") ;;
+	m:*) s=$(hex4in6 "${a#m:}") ;;
+	*) s=$(hex6 "${a#6:}") || s=refused ;;
+	esac
+	[ "$s" = refused ] || ! mapped "$s" || s="$s mapped"
+	printf '%s %s\n' "${a#?:}" "$s"
+done
+`
+
+// kapkan-steer-bird spells the read address, and the addresses that cover
+// it, as the kernel's TCP tables print them: each 32-bit word in the CPU's
+// byte order, which /sys/kernel/cpu_byteorder names, an IPv4 address mapped
+// into IPv6 as tcp6 lists it, and an IPv6 address only from hex digits and
+// colons; and it tells an IPv4-mapped address from the rest in that
+// spelling. Its helpers, cut from the script with that file swapped for the
+// test's own, run under every shell for a table of addresses in each byte
+// order, against Go's own parse and spelling.
+func TestSteerBirdSpelling(t *testing.T) {
+	raw, err := os.ReadFile(steerBirdScript)
+	if err != nil {
+		t.Fatal(err)
+	}
+	// From the byte order's read through hex6: hexword, hex4, hex4in6 and
+	// mapped between.
+	src := string(raw)
+	from, fn := strings.Index(src, "\nbyteorder=little\n"), strings.Index(src, "\nhex6() {\n")
+	if from < 0 || fn < from {
+		t.Fatal("kapkan-steer-bird has no byteorder=little line ahead of hex6")
+	}
+	end := strings.Index(src[fn:], "\n}\n")
+	if end < 0 {
+		t.Fatal("kapkan-steer-bird's hex6 has no closing brace")
+	}
+	helpers := src[from+1 : fn+end+3]
+	if n := strings.Count(helpers, "/sys/kernel/cpu_byteorder"); n != 1 {
+		t.Fatalf("the helpers name /sys/kernel/cpu_byteorder %d times, want once, where they read it:\n%s", n, helpers)
+	}
+	ipv4 := []string{"127.0.0.1", "10.0.0.5", "0.0.0.0", "255.255.255.255"}
+	ipv6 := []string{"::1", "::", "1::", "::2:3:4:5:6:7:8", "1:2:3:4:5:6:7::", "1:2:3:4:5:6:7:8",
+		"2001:db8::1", "2001:DB8::1", "fe80::1:2", "2001:db8:0:0:1::1", "0001:00ab::cDeF",
+		// IPv4-mapped, however written, and near misses that are not.
+		"::ffff:7f00:1", "0:0:0:0:0:ffff:7f00:1", "::FFFF:C000:20A", "::ffff:0:0", "0::ffff:a00:5",
+		"::fffe:7f00:1", "::ffff:0:7f00:1", "::1:ffff:7f00:1", "64:ff9b::7f00:1", "::7f00:1", "1::ffff:7f00:1"}
+	// What Go refuses, the script refuses too; and an IPv4 tail (Go listens
+	// on [::ffff:127.0.0.1] as plain IPv4) or a zone, which Go takes.
+	refused := []string{":::", "1::2::3", "1:2:3:4:5:6:7:8:9", "12345::", ":1", "1:", "1:2:3:4:5:6:7", "g::1",
+		"1::2:3:4:5:6:7:8", "", "::1.2"}
+	byDesign := []string{"::ffff:127.0.0.1", "fe80::1%eth0"}
+	for _, a := range ipv6 {
+		if _, err := netip.ParseAddr(a); err != nil {
+			t.Fatalf("the table's %q: %v", a, err)
+		}
+	}
+	for _, a := range refused {
+		if _, err := netip.ParseAddr(a); err == nil {
+			t.Fatalf("Go parses the table's %q, which the script must refuse", a)
+		}
+	}
+	args := make([]string, 0, 2*len(ipv4)+len(ipv6)+len(refused)+len(byDesign))
+	for _, a := range ipv4 {
+		args = append(args, "4:"+a)
+	}
+	// Each IPv4 address mapped into IPv6 too, as tcp6 lists an IPv6 socket
+	// bound to ::ffff:ADDR.
+	for _, a := range ipv4 {
+		args = append(args, "m:"+a)
+	}
+	for _, a := range slices.Concat(ipv6, refused, byDesign) {
+		args = append(args, "6:"+a)
+	}
+	want := func(order binary.ByteOrder) []string {
+		var lines []string
+		for _, a := range ipv4 {
+			lines = append(lines, a+" "+steerKernelAddr(netip.MustParseAddr(a), order))
+		}
+		for _, a := range ipv4 {
+			lines = append(lines, a+" "+steerKernelAddr(netip.MustParseAddr("::ffff:"+a), order)+" mapped")
+		}
+		for _, a := range ipv6 {
+			addr := netip.MustParseAddr(a)
+			line := a + " " + steerKernelAddr(addr, order)
+			if addr.Is4In6() {
+				line += " mapped"
+			}
+			lines = append(lines, line)
+		}
+		for _, a := range slices.Concat(refused, byDesign) {
+			lines = append(lines, a+" refused")
+		}
+		return lines
+	}
+	orders := []struct {
+		name  string
+		file  string // cpu_byteorder's content; "" for no such file
+		order binary.ByteOrder
+	}{
+		{"big", "big\n", binary.BigEndian},
+		{"little", "little\n", binary.LittleEndian},
+		{"no such file", "", binary.LittleEndian},
+		{"anything else", "unknown\n", binary.LittleEndian},
+	}
+	steerBirdEach(t, func(t *testing.T, shell []string) {
+		for _, o := range orders {
+			dir := t.TempDir()
+			order := filepath.Join(dir, "cpu_byteorder")
+			if o.file != "" {
+				if err := os.WriteFile(order, []byte(o.file), 0o644); err != nil {
+					t.Fatal(err)
+				}
+			}
+			script := filepath.Join(dir, "spell.sh")
+			body := "set -uf\nLC_ALL=C\nexport LC_ALL\n" + strings.Replace(helpers, "/sys/kernel/cpu_byteorder", "'"+order+"'", 1) + steerSpellDriver
+			if err := os.WriteFile(script, []byte(body), 0o644); err != nil {
+				t.Fatal(err)
+			}
+			cmd := exec.Command(shell[0], slices.Concat(shell[1:], []string{script}, args)...)
+			var stderr bytes.Buffer
+			cmd.Stderr = &stderr
+			out, err := cmd.Output()
+			if err != nil || stderr.Len() > 0 {
+				t.Fatalf("%s: %v\nstderr:\n%s", o.name, err, stderr.String())
+			}
+			steerBirdWant(t, "cpu_byteorder "+o.name, steerBirdSplit(string(out)), want(o.order)...)
+		}
 	})
 }
 
@@ -1394,6 +2255,8 @@ func TestSteerBirdConfig(t *testing.T) {
 		{"a mapped IPv4 address", map[string]string{"STEER_MAP": "::ffff:192.0.2.10=p"}, nil, "STEER_MAP: ::ffff:192.0.2.10" + respelled},
 		{"an IPv4 leading zero", map[string]string{"STEER_MAP": "192.0.2.010=p"}, nil, "STEER_MAP: 192.0.2.010" + respelled},
 		{"an IPv4 number over 255", map[string]string{"STEER_MAP": "192.0.2.256=p"}, nil, "STEER_MAP: 192.0.2.256 is neither an address nor node"},
+		{"five IPv4 numbers", map[string]string{"STEER_MAP": "192.0.2.10.5=p"}, nil, "STEER_MAP: 192.0.2.10.5 is neither an address nor node"},
+		{"three IPv4 numbers", map[string]string{"STEER_MAP": "192.0.2=p"}, nil, "STEER_MAP: 192.0.2 is neither an address nor node"},
 		{"65 pairs", map[string]string{"STEER_MAP": strings.Join(pairs, " ")}, nil, "STEER_MAP maps more than 64 pairs"},
 		{"INTERVAL 0.5", map[string]string{"STEER_MAP": "node=p", "INTERVAL": "0.5"}, nil, "INTERVAL=0.5: a whole number of seconds, 1 to 10"},
 		{"INTERVAL 11", map[string]string{"STEER_MAP": "node=p", "INTERVAL": "11"}, nil, "INTERVAL=11: a whole number of seconds, 1 to 10"},
@@ -1407,6 +2270,24 @@ func TestSteerBirdConfig(t *testing.T) {
 		{"STATUS_LISTEN localhost", map[string]string{"STEER_MAP": "node=p", "STATUS_LISTEN": "localhost:9102"}, nil, listenBad("localhost:9102")},
 		{"STATUS_LISTEN a host name", map[string]string{"STEER_MAP": "node=p", "STATUS_LISTEN": "edge1:9102"}, nil, listenBad("edge1:9102")},
 		{"STATUS_LISTEN IPv4 in brackets", map[string]string{"STEER_MAP": "node=p", "STATUS_LISTEN": "[192.0.2.1]:9102"}, nil, listenBad("[192.0.2.1]:9102")},
+		// An IPv4 address as kapkan edge writes one: four numbers 0 to 255,
+		// none with a leading zero.
+		{"STATUS_LISTEN a leading zero", map[string]string{"STEER_MAP": "node=p", "STATUS_LISTEN": "127.0.0.01:9102"}, nil, listenBad("127.0.0.01:9102")},
+		{"STATUS_LISTEN a number over 255", map[string]string{"STEER_MAP": "node=p", "STATUS_LISTEN": "127.0.0.256:9102"}, nil, listenBad("127.0.0.256:9102")},
+		{"STATUS_LISTEN five numbers", map[string]string{"STEER_MAP": "node=p", "STATUS_LISTEN": "127.0.0.1.5:9102"}, nil, listenBad("127.0.0.1.5:9102")},
+		{"STATUS_LISTEN three numbers", map[string]string{"STEER_MAP": "node=p", "STATUS_LISTEN": "127.0.0:9102"}, nil, listenBad("127.0.0:9102")},
+		// In brackets, an IPv6 address of hex digits and colons alone, which
+		// the script spells as the kernel's tables do: never an IPv4 tail or
+		// an IPv4-mapped address however written (Go listens on one as plain
+		// IPv4, which the tables list in tcp), a zone, or malformed syntax.
+		{"STATUS_LISTEN an IPv4 tail", map[string]string{"STEER_MAP": "node=p", "STATUS_LISTEN": "[::ffff:127.0.0.1]:9102"}, nil, listenBad("[::ffff:127.0.0.1]:9102")},
+		{"STATUS_LISTEN a mapped address", map[string]string{"STEER_MAP": "node=p", "STATUS_LISTEN": "[::ffff:7f00:1]:9102"}, nil, listenBad("[::ffff:7f00:1]:9102")},
+		{"STATUS_LISTEN a mapped address written out", map[string]string{"STEER_MAP": "node=p", "STATUS_LISTEN": "[0:0:0:0:0:ffff:7f00:1]:9102"}, nil, listenBad("[0:0:0:0:0:ffff:7f00:1]:9102")},
+		{"STATUS_LISTEN a zone", map[string]string{"STEER_MAP": "node=p", "STATUS_LISTEN": "[fe80::1%eth0]:9102"}, nil, listenBad("[fe80::1%eth0]:9102")},
+		{"STATUS_LISTEN :::", map[string]string{"STEER_MAP": "node=p", "STATUS_LISTEN": "[:::]:9102"}, nil, listenBad("[:::]:9102")},
+		{"STATUS_LISTEN two ::", map[string]string{"STEER_MAP": "node=p", "STATUS_LISTEN": "[1::2::3]:9102"}, nil, listenBad("[1::2::3]:9102")},
+		{"STATUS_LISTEN three groups", map[string]string{"STEER_MAP": "node=p", "STATUS_LISTEN": "[1:2:3]:9102"}, nil, listenBad("[1:2:3]:9102")},
+		{"STATUS_LISTEN a group of five digits", map[string]string{"STEER_MAP": "node=p", "STATUS_LISTEN": "[12345::1]:9102"}, nil, listenBad("[12345::1]:9102")},
 		{"BIRD_SOCKET relative", map[string]string{"STEER_MAP": "node=p", "BIRD_SOCKET": "run/bird.ctl"}, nil, "BIRD_SOCKET=run/bird.ctl: an absolute path without blanks"},
 		{"live without birdc", map[string]string{"STEER_MAP": "node=p", "DRY": "0"}, []string{"curl", "grep", "sleep"}, "birdc is not installed: install bird2, or set DRY=1"},
 		{"no curl", map[string]string{"STEER_MAP": "node=p"}, []string{"birdc", "grep", "sleep"}, "curl is not installed"},
@@ -1458,8 +2339,9 @@ func TestSteerBirdConfig(t *testing.T) {
 		r.roundIs(nil, steerStartLine(1, 1, r.addr(), "default", "node=p"), "<5>would_announce node protocol=p reason=ok")
 	})
 	t.Run("STATUS_LISTEN an IP address", func(t *testing.T) {
-		// A wildcard address is read on 127.0.0.1, where the fake listens.
-		for _, spelling := range []string{"0.0.0.0:%s", "[::]:%s", ":%s"} {
+		// A wildcard address, however written, is read on 127.0.0.1, where the
+		// fake listens.
+		for _, spelling := range []string{"0.0.0.0:%s", "[::]:%s", ":%s", "[::0]:%s", "[0::]:%s", "[0:0:0:0:0:0:0:0]:%s"} {
 			r := newSteerBirdRig(t, []string{"/bin/sh"}, map[string]string{"STEER_MAP": "node=p"}, nil)
 			_, port, err := net.SplitHostPort(r.addr())
 			if err != nil {
@@ -1688,7 +2570,8 @@ func TestSteerAnswerWireOrder(t *testing.T) {
 // The script against a running kapkan edge, paced by the real sleep: it
 // announces, a drain with -wait -consumer kapkan-steer-bird returns once the
 // script has read it and bird follows, the undrain likewise, and with the
-// node stopped it holds.
+// node stopped it holds. With no lockstep, no round checks its look:
+// events.log does, every read after a look made since the read before it.
 func TestSteerBirdAgainstARealNode(t *testing.T) {
 	cfg, listen, logs, stop := startSteeringNode(t)
 	r := newSteerBirdRig(t, []string{"/bin/sh"}, map[string]string{"DRY": "0", "STEER_MAP": "node=kapkan_node", "STATUS_LISTEN": listen},
@@ -1702,14 +2585,30 @@ func TestSteerBirdAgainstARealNode(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	wrapper := fmt.Sprintf("#!/bin/sh\nkill -0 %d 2>/dev/null || kill -KILL 0\nexec %q \"$@\"\n", os.Getpid(), realSleep)
-	if err := os.WriteFile(filepath.Join(r.dir, "bin", "sleep"), []byte(wrapper), 0o755); err != nil {
+	r.newFake("sleep", fmt.Sprintf("#!/bin/sh\nkill -0 %d 2>/dev/null || kill -KILL 0\nexec %q \"$@\"\n", os.Getpid(), realSleep))
+	// Each read of GET /steer goes to events.log as "read QUERY", as the
+	// fake /steer logs one, through a wrapper in front of the fake curl. No
+	// other rig links this rig's fakes now (newFake).
+	if err := os.Rename(filepath.Join(r.dir, "bin", "curl"), filepath.Join(r.dir, "bin", "curl.fake")); err != nil {
 		t.Fatal(err)
 	}
+	r.newFake("curl", `#!/bin/sh
+F=${0%/*/*}
+for a; do
+  case $a in */steer\?*) printf 'read %s\n' "${a#*/steer?}" >> "$F/events.log" ;; esac
+done
+exec "$F/bin/curl.fake" "$@"
+`)
 	// The node runs in this test binary, as the user running the test, and
-	// kapkan-edge.service runs it as root: the rig's fake grep answers the
-	// look at who holds status_listen's port with its default, one row of
-	// uid 0, as the kernel's tables list the unit's listener.
+	// kapkan-edge.service runs it as root: the rig's tables, which the fake
+	// sed gives the look at who holds the read address, list one row of uid 0
+	// on the node's own address, as the kernel's tables list the unit's
+	// listener.
+	host, _, err := net.SplitHostPort(listen)
+	if err != nil {
+		t.Fatal(err)
+	}
+	r.setOwner(steerOwn(host, 0))
 	r.start()
 	fail := func(format string, args ...any) {
 		t.Helper()
@@ -1728,7 +2627,7 @@ func TestSteerBirdAgainstARealNode(t *testing.T) {
 	waitBird("up", 20*time.Second)
 	t.Logf("announced %v after the start", time.Since(t0).Round(time.Millisecond))
 	if len(r.owners()) == 0 {
-		fail("kapkan_node is up, and the script never looked who holds status_listen's port")
+		fail("kapkan_node is up, and the script never looked who holds the address it reads")
 	}
 	// The first read after a start is anonymous; the reads go by the name
 	// from the first answer that names the node.
@@ -1775,5 +2674,25 @@ func TestSteerBirdAgainstARealNode(t *testing.T) {
 	}
 	if e := r.file("stderr"); e != "" {
 		fail("kapkan-steer-bird's stderr: %q", e)
+	}
+	// One key, so a period is one look and one read: between two reads, the
+	// look's seds, each once, in order, and no other sed. The script still
+	// runs: a line it is writing is left out.
+	events := r.file("events.log")
+	look, reads := steerBirdLookEvents(r.port()), 0
+	var seds []string
+	for _, e := range steerBirdSplit(events[:strings.LastIndex(events, "\n")+1]) {
+		switch {
+		case strings.HasPrefix(e, "sed "):
+			seds = append(seds, e)
+		case strings.HasPrefix(e, "read "):
+			if reads++; !slices.Equal(seds, look) {
+				fail("read %d (%s) after %q since the read before it; want one look, %q", reads, e, seds, look)
+			}
+			seds = nil
+		}
+	}
+	if reads < 3 {
+		fail("%d reads in events.log, want one a period:\n%s", reads, events)
 	}
 }
