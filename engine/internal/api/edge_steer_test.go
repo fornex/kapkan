@@ -13,6 +13,7 @@ import (
 	"encoding/json"
 	"fmt"
 	"log/slog"
+	"maps"
 	"math"
 	"net/http"
 	"net/http/httptest"
@@ -98,8 +99,9 @@ func (b *steerLogBuf) lines(subs ...string) []string {
 // tenant's hostgroup, edgeZonesOne) plus an unattached data plane, so a
 // source block can be seeded; the server built as testServerWithDataplane
 // builds it, with one log for the server, the engine and the mitigator, and
-// a recording writer. The settle is over: the witness's first evaluation was
-// an hour ago.
+// a recording writer. The witness's first evaluation was an hour ago, so the
+// settle is over once every node has reported (while one has not, 30 s past
+// the longest interval a node states after the first report).
 func steerFixture(t *testing.T, names ...string) (*Server, http.Handler, *steerWriter, *steerLogBuf, *config.Store) {
 	t.Helper()
 	t.Setenv("TEST_EDGE_AGENT", "agent-secret")
@@ -1051,11 +1053,12 @@ func TestEdgeSteerAdviceTwoCauses(t *testing.T) {
 
 // TestEdgeSteerAdviceSettleAndLiveness: after a brain start the witness
 // judges nothing until every configured node has reported and 30 s have
-// passed, or two minutes have — or, for a fleet that states a longer report
-// interval, 30 s past the longest, and never before a node has reported, so
-// a slow fleet is judged whole; it counts alive nodes only, claims that still
-// stand only, and claims with steering on only; and the presence ticker
-// judges too.
+// passed, or, while a node has not, until two minutes have passed and, since
+// the first report, 30 s past the longest report interval a node states —
+// never before a node has reported — so a slow fleet, or one whose first
+// reports reach the brain late, is judged whole; it counts alive nodes only,
+// claims that still stand only, and claims with steering on only; and the
+// presence ticker judges too.
 func TestEdgeSteerAdviceSettleAndLiveness(t *testing.T) {
 	at := time.Now().UTC()
 	withdraw := steerClaim(at, EdgeReportSteerVIP{Address: steerTestVIP, Verdict: EdgeSteerWithdraw, Reason: "refused", Since: at})
@@ -1071,6 +1074,11 @@ func TestEdgeSteerAdviceSettleAndLiveness(t *testing.T) {
 		s.edgeSteer.mu.Lock()
 		defer s.edgeSteer.mu.Unlock()
 		return s.edgeSteer.started
+	}
+	settledOf := func(s *Server) bool {
+		s.edgeSteer.mu.Lock()
+		defer s.edgeSteer.mu.Unlock()
+		return s.edgeSteer.settled
 	}
 	unsupported := func(s *Server) bool {
 		s.edgeSteer.mu.Lock()
@@ -1121,7 +1129,13 @@ func TestEdgeSteerAdviceSettleAndLiveness(t *testing.T) {
 	}
 	// An interval counts up to an hour.
 	s.edgeReports.put("e1", EdgeReport{ReportIntervalSeconds: 10 * 3600}, time.Now())
-	if s.edgeSteerSettled(cfg, time.Hour+29*time.Second) || !s.edgeSteerSettled(cfg, time.Hour+30*time.Second) {
+	settledAt := func(at time.Time) bool {
+		s.edgeSteer.mu.Lock()
+		defer s.edgeSteer.mu.Unlock()
+		return s.edgeSteerSettled(cfg, at)
+	}
+	s.edgeSteer.started, s.edgeSteer.heardAt = started, started
+	if settledAt(started.Add(time.Hour+29*time.Second)) || !settledAt(started.Add(time.Hour+30*time.Second)) {
 		t.Fatal("a 10-hour interval: the settle should end 30 s past an hour, while a node has not reported")
 	}
 
@@ -1143,7 +1157,8 @@ func TestEdgeSteerAdviceSettleAndLiveness(t *testing.T) {
 		t.Fatalf("a slow fleet's start: Warn lines %q", logs.lines("level=WARN"))
 	}
 	// The same when no node reports within two minutes of the start: the
-	// settle goes on until one has, and then waits by the interval it states.
+	// settle goes on until one has, and from that first report gives the
+	// rest 30 s past the longest interval a node states.
 	s, _, logs, cfg = fresh("e1", "e2", "e3", "e4", "e5")
 	s.edgeSteer.started = time.Time{}
 	t0 = time.Now()
@@ -1157,6 +1172,71 @@ func TestEdgeSteerAdviceSettleAndLiveness(t *testing.T) {
 	})
 	if warns(logs) != 0 {
 		t.Fatalf("a slow fleet's late start: Warn lines %q", logs.lines("level=WARN"))
+	}
+
+	// A fleet whose reports reach the brain long after its start — later
+	// than two minutes, and later than 30 s past the longest interval a node
+	// states — is judged whole too: the wait is timed from the first report
+	// the witness finds, so it ends when the rest have reported, or that
+	// long after the first report while a node never does. In each run e4
+	// and e5 withdraw and report first, and the rest announce.
+	late := func(interval, until time.Duration, first map[string]time.Duration, never ...string) (settledAt, raisedAt time.Duration) {
+		t.Helper()
+		s, _, logs, cfg := fresh(append(slices.Sorted(maps.Keys(first)), never...)...)
+		s.edgeSteer.started = time.Time{}
+		var reports []steerAt
+		for n, at := range first {
+			rep := announce
+			if n == "e4" || n == "e5" {
+				rep = withdraw
+			}
+			rep.ReportIntervalSeconds = int(interval / time.Second)
+			for ; at <= until; at += interval {
+				reports = append(reports, steerAt{at, n, rep})
+			}
+		}
+		t0 := time.Now()
+		settledAt, raisedAt = -1, -1
+		steerTimeline(s, cfg, t0, until, reports, func(now time.Time) {
+			if settledAt < 0 && settledOf(s) {
+				settledAt = now.Sub(t0)
+			}
+			if raisedAt < 0 && s.edgeSteer.advice() != nil {
+				raisedAt = now.Sub(t0)
+			}
+		})
+		if raisedAt < 0 && warns(logs) != 0 {
+			t.Fatalf("no advice held, yet Warn lines %q", logs.lines("level=WARN"))
+		}
+		return settledAt, raisedAt
+	}
+	for _, c := range []struct {
+		name                string
+		interval, until     time.Duration
+		first               map[string]time.Duration
+		never               []string
+		settledAt, raisedAt time.Duration // -1: never
+	}{
+		{"every 10 s, first reports 3 minutes after the start: settled at the last first report, no advice",
+			10 * time.Second, 400 * time.Second,
+			map[string]time.Duration{"e4": 180 * time.Second, "e5": 182 * time.Second, "e1": 184 * time.Second, "e2": 186 * time.Second, "e3": 188 * time.Second},
+			nil, 188 * time.Second, -1},
+		{"every 300 s, first reports 400 to 430 s after the start: settled at the last first report, no advice",
+			300 * time.Second, 1000 * time.Second,
+			map[string]time.Duration{"e4": 400 * time.Second, "e5": 410 * time.Second, "e1": 420 * time.Second, "e2": 425 * time.Second, "e3": 430 * time.Second},
+			nil, 430 * time.Second, -1},
+		{"every 10 s, first reports 3 minutes after the start, e3 never: settled 30 s + 10 s after the first report",
+			10 * time.Second, 400 * time.Second,
+			map[string]time.Duration{"e4": 180 * time.Second, "e5": 182 * time.Second},
+			[]string{"e3"}, 220 * time.Second, 220 * time.Second},
+		{"every 300 s, first reports 400 s after the start, e3 never: settled 30 s + 300 s after the first report",
+			300 * time.Second, 1000 * time.Second,
+			map[string]time.Duration{"e4": 400 * time.Second, "e5": 410 * time.Second},
+			[]string{"e3"}, 730 * time.Second, 730 * time.Second},
+	} {
+		if settledAt, raisedAt := late(c.interval, c.until, c.first, c.never...); settledAt != c.settledAt || raisedAt != c.raisedAt {
+			t.Fatalf("%s: settled at %s, advice at %s; want %s and %s (-1ns: never)", c.name, settledAt, raisedAt, c.settledAt, c.raisedAt)
+		}
 	}
 
 	// Every node has reported: settled 30 s after the first evaluation; then
@@ -1411,8 +1491,18 @@ func TestEdgeSteerAdviceBounded(t *testing.T) {
 		t.Fatalf("a minute on: %d raised lines, %d events; want %d and %d", n, ev, limit+perClaim, 2*limit+perClaim)
 	}
 	waited := (rounds - 5) * perClaim // rounds 5 to 39, each once
-	if w := waits(); len(w) != 2 || !strings.Contains(w[1], fmt.Sprintf("not_raised=%d held=%d max=%d", waited, perClaim, limit)) {
+	w = waits()
+	if len(w) != 2 || !strings.Contains(w[1], fmt.Sprintf("not_raised=%d held=%d max=%d", waited, perClaim, limit)) {
 		t.Fatalf("a minute on, the not-raised Warn lines: %q, want a second for %d advice", w, waited)
+	}
+	// The line is true whether the witness is full when it is written (the
+	// first) or holds less (the second): it says the advice found no room,
+	// not that the witness holds the most it may.
+	const why = `msg="edge steering advice not raised: the witness found no room for it (it holds at most max advice, set by edge.nodes, and raises more only as older advice clears);`
+	for _, l := range w {
+		if !strings.Contains(l, why) {
+			t.Errorf("the not-raised Warn line %q does not say %q", l, why)
+		}
 	}
 }
 
@@ -1458,12 +1548,14 @@ func TestEdgeSteerWitnessFault(t *testing.T) {
 // TestSteerWithdrawnFleetMovesNothing is I5's behavioural half on the brain:
 // over seeded state — a ban, a source block, a lever override, an ACME slot —
 // a fleet that asks its speakers to withdraw an address raises the advice
-// and moves nothing: not the zone document (a parked poll stays parked and
-// ends 304), not the bans (the brain's only BGP paths: blackhole routes and
-// FlowSpec rules), not the source blocks, not the audit trail; and no log
-// line but the advice's names the address.
+// and moves nothing, neither on the reports that raise it nor on the
+// presence ticker's ticks that follow, which judge the claims again: not the
+// zone document (a parked poll stays parked and ends 304), not the bans (the
+// brain's only BGP paths: blackhole routes and FlowSpec rules), not the
+// source blocks, not the audit trail; and no log line but the advice's names
+// the address.
 func TestSteerWithdrawnFleetMovesNothing(t *testing.T) {
-	s, h, sw, logs, _ := steerFixture(t, "e1", "e2")
+	s, h, sw, logs, store := steerFixture(t, "e1", "e2")
 	t.Cleanup(func() { s.quitOnce.Do(func() { close(s.quit) }) }) // never leave a hold parked
 	for _, n := range []string{"e1", "e2"} {
 		if rec := getZones(h, "", "agent-secret", n); rec.Code != http.StatusOK {
@@ -1504,6 +1596,20 @@ func TestSteerWithdrawnFleetMovesNothing(t *testing.T) {
 		for _, n := range []string{"e1", "e2"} {
 			steerPost(t, h, n, steerClaim(at, EdgeReportSteerVIP{Address: steerTestVIP, Verdict: v.verdict, Reason: v.reason, Since: at, ConsumedAt: at}))
 		}
+	}
+	if a := s.edgeSteer.advice(); len(a) != 1 {
+		t.Fatalf("advice after the reports = %+v, want one", a)
+	}
+	// The presence ticker judges the claims as well: three of its ticks, the
+	// clock moved by its period, with the advice raised and both nodes
+	// alive throughout.
+	cfg := store.Get()
+	period, tick := min(edgeStaleAfter(cfg)/2, presenceTickMax), time.Now()
+	for i := range 3 {
+		s.edgePresenceTick(cfg, tick.Add(time.Duration(i)*period))
+	}
+	if a := s.edgeSteer.advice(); len(a) != 1 || strings.Join(a[0].Nodes, ",") != "e1,e2" {
+		t.Fatalf("advice after the ticks = %+v, want e1,e2", a)
 	}
 	if n := heldEdgePolls(s); n != 1 {
 		t.Fatalf("held polls after the reports = %d, want 1: something woke the parked poll", n)

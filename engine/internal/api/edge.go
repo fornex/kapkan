@@ -797,10 +797,10 @@ type EdgeNodesDoc struct {
 	// SteerAdvice is the common-cause advice in force (E7.4), sorted by
 	// address, verdict and reason; empty after a brain start until every
 	// node has reported and 30 s have passed, or, while a node has not,
-	// until 2 minutes have or 30 s past the longest report interval a node
-	// states (at most an hour), whichever is later. At most 128 per
-	// configured node, and 256 for fewer than two: past that, new advice is
-	// not raised until older advice clears.
+	// until 2 minutes have passed and, since the first report, 30 s past
+	// the longest report interval a node states (at most an hour). At most
+	// 128 per configured node, and 256 for fewer than two: past that, new
+	// advice is not raised until older advice clears.
 	SteerAdvice []EdgeSteerAdvice `json:"steer_advice,omitempty"`
 	// SteerUnreadAfterSeconds is the reading behind nodes[].steering.unread.
 	SteerUnreadAfterSeconds int `json:"steer_unread_after_seconds"`

@@ -18,12 +18,25 @@ package api
 //     report and each presence tick).
 //
 // Advice only. Kapkan never speaks BGP on an edge node, and the brain never
-// steers: nothing here bans, routes, audits or touches the zone document, and
-// edge_steer_gate_test.go pins that no write route and no document builder
-// reaches what is read here. A claim is a node's word: the brain reads at
-// most config.MaxSteeringVIPs of its addresses, holds at most
-// edgeSteerAdviceMax advice whatever addresses the claims name, and a fault
-// while judging one is logged, never fatal.
+// steers: nothing here bans, routes, audits, touches the zone document or
+// changes the presence and the reports it reads, and its events reach the
+// history through the history's writer alone. edge_steer_gate_test.go pins
+// that shape, reading the code by name: no write route and no document
+// builder reaches what is read here; nothing holding it takes a func, chan
+// or map parameter, or reaches an action, a Server field the witness does
+// not keep, a method of the presence, the reports or the history but the
+// read methods it uses, or a write through a parameter; and package api
+// keeps no mutable package-level state. It does not see reflection, a
+// callback kept in a struct field or a package-level variable and called
+// later, a goroutine fed through state it does not follow, a write through
+// what a read method or the config store hands a holder, what observe
+// writes into the history, or another package's function writing through
+// what it is handed; TestSteerWithdrawnFleetMovesNothing drives the report
+// path and the presence tick over seeded state and checks that nothing
+// moved. A claim is a node's word: the brain reads at most
+// config.MaxSteeringVIPs of its addresses, holds at most edgeSteerAdviceMax
+// advice whatever addresses the claims name, and a fault while judging one
+// is logged, never fatal.
 
 import (
 	"cmp"
@@ -51,9 +64,10 @@ const (
 	// from its first evaluation the witness judges nothing until every
 	// configured node has reported to this brain and edgeSteerSettle has
 	// passed — every live node has polled again by then — or, while a node
-	// never reports, until edgeSteerSettleMax has, or edgeSteerSettle past
-	// the longest report interval a node states when that is later, so a
-	// fleet that reports every few minutes is judged whole; never before
+	// never reports, until edgeSteerSettleMax has passed and edgeSteerSettle
+	// past the longest report interval a node states has passed since the
+	// first report the witness found, so a fleet whose nodes state one
+	// interval is judged whole after a slow or a late start; never before
 	// some node has reported (edgeSteerSettled).
 	edgeSteerSettle    = 30 * time.Second
 	edgeSteerSettleMax = 2 * time.Minute
@@ -64,7 +78,7 @@ const (
 	edgeSteerClaimFresh = time.Minute
 	// edgeSteerIntervalMax bounds the report interval the witness takes from
 	// a report (steerInterval): a claim stands at most three of it, and the
-	// settle waits at most edgeSteerSettle past it.
+	// settle waits at most edgeSteerSettle past it after the first report.
 	edgeSteerIntervalMax = time.Hour
 	// edgeSteerClearAfter is how long an advice goes unsupported before it
 	// clears: a node flapping around the threshold neither clears it nor
@@ -82,11 +96,12 @@ const (
 // presence's, the reports' and the history's own, never after.
 type edgeSteerWitness struct {
 	mu sync.Mutex
-	// started is the first evaluation and settled whether the settle is over;
-	// last is the latest instant judged — an evaluation that took the lock
-	// late judges that instant, never an earlier one.
-	started, last time.Time
-	settled       bool
+	// started is the first evaluation, heardAt the first that found some
+	// configured node reported, and settled whether the settle is over; last
+	// is the latest instant judged — an evaluation that took the lock late
+	// judges that instant, never an earlier one.
+	started, heardAt, last time.Time
+	settled                bool
 	// raised is the advice in force, at most edgeSteerAdviceMax of it.
 	raised map[edgeSteerKey]edgeSteerRaised
 	// waiting is the advice the last evaluation found no room for: part of
@@ -330,18 +345,27 @@ func steerAdviceOf(claims []edgeSteerClaim) map[edgeSteerKey]EdgeSteerAdvice {
 	return out
 }
 
-// edgeSteerSettled reports whether the settle is over waited after the
-// witness's first evaluation: every configured node has reported to this
-// brain and edgeSteerSettle has passed, or, once one has, edgeSteerSettleMax
-// has, or edgeSteerSettle past the longest report interval a configured node
-// states when that is later. While no node has reported there is nothing to
-// judge and no interval to wait by, so the settle goes on: a fleet that
-// reports every few minutes, none of it within edgeSteerSettleMax of a brain
-// start, is still judged whole.
-func (s *Server) edgeSteerSettled(cfg *config.Config, waited time.Duration) bool {
-	if waited < edgeSteerSettle {
-		return false
-	}
+// edgeSteerSettled reports whether the settle is over at now; the caller
+// holds the witness's lock. It is over once every configured node has
+// reported to this brain and edgeSteerSettle has passed since the witness's
+// first evaluation (started); or, while a node has not, once
+// edgeSteerSettleMax has passed since started and edgeSteerSettle past the
+// longest report interval a configured node states has passed since heardAt:
+// the first evaluation that found some node reported, which it records.
+// After a restart the first report comes within a report interval, so at the
+// default 10 s heardAt is about started; timed from heardAt, the wait still
+// gives the rest of the fleet its whole length when the first report reaches
+// the brain long after its start. So a fleet whose nodes state one interval
+// is judged whole after a slow or a late start. A fleet of mixed intervals
+// is judged by the nodes that have reported by then: longest is the longest
+// a reported node states, and a slower node that has not reported is not
+// waited for. The settle is once per brain start: a node a reload adds
+// afterwards gets no settle of its own, and its claims count from its first
+// report.
+// While no node has reported there is nothing to judge and no interval to
+// wait by, so the settle goes on.
+func (s *Server) edgeSteerSettled(cfg *config.Config, now time.Time) bool {
+	w := &s.edgeSteer
 	reported, heard, longest := true, false, time.Duration(0)
 	if cfg.Edge != nil {
 		for i := range cfg.Edge.Nodes {
@@ -354,7 +378,17 @@ func (s *Server) edgeSteerSettled(cfg *config.Config, waited time.Duration) bool
 			longest = max(longest, steerInterval(e.report.ReportIntervalSeconds))
 		}
 	}
-	return reported || (heard && waited >= max(edgeSteerSettleMax, edgeSteerSettle+longest))
+	if heard && w.heardAt.IsZero() {
+		w.heardAt = now
+	}
+	waited := now.Sub(w.started)
+	switch {
+	case waited < edgeSteerSettle:
+		return false
+	case reported:
+		return true
+	}
+	return heard && waited >= edgeSteerSettleMax && now.Sub(w.heardAt) >= edgeSteerSettle+longest
 }
 
 // edgeSteerAdviceMax is the most advice the witness holds at once: twice
@@ -401,7 +435,7 @@ func (s *Server) edgeSteerEvaluate(cfg *config.Config, now time.Time) {
 		w.started = now
 	}
 	if !w.settled {
-		if !s.edgeSteerSettled(cfg, now.Sub(w.started)) {
+		if !s.edgeSteerSettled(cfg, now) {
 			return
 		}
 		w.settled = true
@@ -477,7 +511,7 @@ func (s *Server) edgeSteerEvaluate(cfg *config.Config, now time.Time) {
 	w.waiting = waiting
 	s.edgeSteerWrite(now, raised, cleared)
 	if w.notRaised > 0 && (w.notRaisedAt.IsZero() || now.Sub(w.notRaisedAt) >= edgeSteerNotRaisedEvery) {
-		s.log.Warn("edge steering advice not raised: the witness holds the most advice edge.nodes allows and raises more only as older advice clears; claims that change this fast may come from an agent token in the wrong hands (at most one line a minute; not_raised counts since the previous one)",
+		s.log.Warn("edge steering advice not raised: the witness found no room for it (it holds at most max advice, set by edge.nodes, and raises more only as older advice clears); claims that change this fast may come from an agent token in the wrong hands (at most one line a minute; not_raised counts the advice that found no room since the previous line, held the advice held now)",
 			"not_raised", w.notRaised, "held", len(w.raised), "max", limit)
 		w.notRaised, w.notRaisedAt = 0, now
 	}

@@ -1492,22 +1492,28 @@
   var STEER_RANK = { withdraw: 0, drain: 1, unknown: 2, announce: 3 };
   var STEER_SHOWN = 6, STEER_BANNERS = 3, STEER_ADDRS = 3;
   var STEER_HINTS = { refused: true, not_tls: true, unbound: true, drained: true, new_node: true };
-  /* The verdicts and the reasons the console labels: exactly those of the
-     steering wire (edge_steer_wire.go). Any other value is shown as sent, so
-     one added to the wire reads as its raw name until it is added here. */
-  var STEER_VERDICTS = { announce: 1, withdraw: 1, drain: 1, unknown: 1 };
-  var STEER_REASONS = { ok: 1, refused: 1, not_tls: 1, unbound: 1, drained: 1, new_node: 1, starting: 1, stale: 1 };
   /* A claim's address, verdict and reason are a node's word, passed on by
      the brain as claimed, so every lookup keyed by one is an own-property
-     one, as for an h3 state (edgeH3StateLabel). A bare lookup walks the
-     prototype chain: a verdict "constructor" finds Object.prototype's
-     constructor, and the badge reads "function Object() { [native code] }"
-     in its text and its class; a reason "constructor" asks for a hint string
-     that does not exist, and the banner ends with its raw key; an address
-     "toString" gets an unread mark the brain never sent. */
+     one, as for an h3 state (edgeH3StateLabel): STEER_TONE, STEER_RANK and
+     STEER_HINTS are read through own() and ownGet() alone, never by a
+     bracket lookup, and the maps keyed by an address or a cause are made
+     with Object.create(null). A bare lookup walks the prototype chain: a
+     verdict "constructor" finds Object.prototype's constructor, and the
+     badge reads "function Object() { [native code] }" in its text and its
+     class; a reason "constructor" asks for a hint string that does not
+     exist, and the banner ends with its raw key; an address "toString" gets
+     an unread mark the brain never sent.
+     The labels come from I.label, which reads the locales' steerVerdict and
+     steerReason groups by own property too. Those groups are the one list
+     of the values the console labels, pinned to the steering wire
+     (edge_steer_wire.go) by TestLocaleSteerEnumsMatchWire: a value without
+     a label is shown as sent, and one added to the wire with its labels is
+     shown labelled. */
   function own(o, k) { return Object.prototype.hasOwnProperty.call(o, k); }
-  function steerVerdictLabel(v) { return own(STEER_VERDICTS, v) ? I.label("steerVerdict", v) : v; }
-  function steerReasonLabel(r) { return own(STEER_REASONS, r) ? I.label("steerReason", r) : r; }
+  /* o's own value for k, or dflt when o has none of its own */
+  function ownGet(o, k, dflt) { return own(o, k) ? o[k] : dflt; }
+  function steerVerdictLabel(v) { return I.label("steerVerdict", v); }
+  function steerReasonLabel(r) { return I.label("steerReason", r); }
   /* a relative time, or null for a missing or unparsable one: I.rel throws
      on an invalid date, and a node's claim must never blank the view */
   function steerRel(iso) {
@@ -1521,7 +1527,7 @@
     var old = s.stale || !n.alive;
     var unread = Object.create(null);
     if (!old) (s.unread || []).forEach(function (a) { unread[a] = true; });
-    var rank = function (r) { return own(STEER_RANK, r.verdict) ? STEER_RANK[r.verdict] : 2; };
+    var rank = function (r) { return ownGet(STEER_RANK, r.verdict, 2); };
     var reqs = (s.requested || []).slice().sort(function (a, b) {
       return rank(a) - rank(b) || (unread[b.address] ? 1 : 0) - (unread[a.address] ? 1 : 0);
     });
@@ -1537,7 +1543,7 @@
       var addr = r.address === "node" ? I.t("en.steer.node") : r.address;
       var since = steerRel(r.since);
       var title = steerReasonLabel(r.reason || "") + (since ? " · " + since : "");
-      var tone = !old && own(STEER_TONE, r.verdict) ? STEER_TONE[r.verdict] : "badge--muted";
+      var tone = old ? "badge--muted" : ownGet(STEER_TONE, r.verdict, "badge--muted");
       var line = [K.badge(tone, addr + " · " + steerVerdictLabel(r.verdict), null, title)];
       if (unread[r.address] && !allUnread) {
         var mark = r.consumed_at

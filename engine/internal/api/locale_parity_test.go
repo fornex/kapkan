@@ -6,6 +6,7 @@ import (
 	"os"
 	"path/filepath"
 	"regexp"
+	"slices"
 	"sort"
 	"strings"
 	"testing"
@@ -354,9 +355,15 @@ func TestLocaleEdgeEventKindsMatchWritePath(t *testing.T) {
 // for as sent, so a verdict or a reason added on the Go side with no label
 // ships as its raw token in five languages with every other gate green; a
 // label for a value the wire no longer carries is dead weight a translator
-// keeps re-translating, so both directions fail. The banners' hints are
-// computed keys (en.steer.hint.<reason>), which TestLocaleKeysUsedExist sees
-// only as their prefix, so each one the banner asks for is checked here.
+// keeps re-translating, so both directions fail. These groups are the
+// console's one list of the values it labels: a value added to the wire with
+// its labels shows labelled.
+//
+// The banners' hints are computed keys (en.steer.hint.<reason>), which
+// TestLocaleKeysUsedExist sees only as their prefix, so the reasons
+// views2.js's STEER_HINTS gives a hint for are read from it and checked here
+// both ways: each is a reason of the wire and has its string, and each such
+// string has its reason there — one without would never be shown.
 func TestLocaleSteerEnumsMatchWire(t *testing.T) {
 	en := loadCatalogs(t)[baseLocale]
 	enums := en.fields["enums"]
@@ -394,13 +401,52 @@ func TestLocaleSteerEnumsMatchWire(t *testing.T) {
 	for _, k := range strs.paths("", 0) {
 		have[k] = true
 	}
-	// views2.js STEER_HINTS: the reasons that take an address out.
-	for _, r := range []string{"refused", "not_tls", "unbound", "drained", "new_node"} {
+	hints := steerHintReasons(t)
+	for _, r := range hints {
+		if !slices.Contains(EdgeSteerReasons, r) {
+			t.Errorf("%s/views2.js: STEER_HINTS names %q, which edge_steer_wire.go does not carry — its hint can never be shown",
+				consoleDir, r)
+		}
 		if key := "en.steer.hint." + r; !have[key] {
 			t.Errorf("%s/%s.js: strings has no %q — an advice banner for reason %q would end without its hint, in every language",
 				localesDir, baseLocale, key, r)
 		}
 	}
+	for _, k := range strs.paths("", 0) {
+		if r, ok := strings.CutPrefix(k, "en.steer.hint."); ok && !slices.Contains(hints, r) {
+			t.Errorf("%s/%s.js: strings has %q, but %s/views2.js's STEER_HINTS has no %q — no advice banner ever shows it",
+				localesDir, baseLocale, k, consoleDir, r)
+		}
+	}
+}
+
+// steerHintReasons are the keys of views2.js's STEER_HINTS: the reasons an
+// advice banner gives a hint for, as en.steer.hint.<reason>.
+func steerHintReasons(t *testing.T) []string {
+	t.Helper()
+	path := filepath.Join(consoleDir, "views2.js")
+	src, err := os.ReadFile(path)
+	if err != nil {
+		if os.IsNotExist(err) {
+			t.Skipf("%s not present — the advice banners' hints cannot be checked from this checkout", path)
+		}
+		t.Fatalf("read %s: %v", path, err)
+	}
+	const decl = "var STEER_HINTS ="
+	i := bytes.Index(src, []byte(decl))
+	if i < 0 {
+		t.Fatalf("%s: no %q — STEER_HINTS changed shape, update this test", path, decl)
+	}
+	p := &jsParser{src: src, pos: i + len(decl), name: "views2.js"}
+	p.skipSpace()
+	obj, err := p.parseObject()
+	if err != nil {
+		t.Fatalf("parse STEER_HINTS: %v", err)
+	}
+	if len(obj.keys) == 0 {
+		t.Fatalf("%s: STEER_HINTS is empty — the test is reading the wrong shape", path)
+	}
+	return obj.keys
 }
 
 // ---------------------------------------------------------------------------
