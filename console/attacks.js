@@ -336,10 +336,10 @@
   var ENDED_ROWS = 25;
   function endedRow(a, ctx) {
     var e = endOf(a, ctx), open = function () { ctx.actions.openAttack(a); };
-    return h("tr", { class: "is-clickable", onclick: open }, [
+    return h("tr", { class: "is-clickable", attrs: { "data-akey": A.key(a) }, onclick: open }, [
       h("td", { class: "mono at-tbl__muted at-tbl__when", text: whenText(startedMs(a)) }),
       h("td", {}, [
-        h("button", { class: "at-link" + (isGroup(a) ? "" : " mono"), attrs: { type: "button", "aria-label": openLabel(a) }, text: targetName(a),
+        h("button", { class: "at-link" + (isGroup(a) ? "" : " mono"), attrs: { type: "button", "aria-label": openLabel(a), "data-act": "open" }, text: targetName(a),
           onclick: function (ev) { ev.stopPropagation(); open(); } }),
         h("span", { class: "at-tbl__muted", text: " · " + (isGroup(a) ? I.t("at.card.sum") : a.group) })
       ]),
@@ -575,12 +575,7 @@
 
     /* five times under the bars, to the second: the window is minutes long,
        and a minute alone would read as going back in time beside them */
-    var labels = [];
-    [0, 0.25, 0.5, 0.75, 1].forEach(function (q) {
-      var s = I.time(new Date(bars[Math.round(q * (n - 1))].t));
-      if (labels.indexOf(s) < 0) labels.push(s);
-    });
-    var axis = h("div", { class: "at-chart__axis mono", attrs: { "aria-hidden": "true" } }, labels.map(function (s) { return h("span", { text: s }); }));
+    var axis = K.timeAxis([0, 0.25, 0.5, 0.75, 1].map(function (q) { return I.time(new Date(bars[Math.round(q * (n - 1))].t)); }));
     var legend = h("div", { class: "tr__legend" }, [
       bars.some(function (x) { return !x.hot; }) ? h("span", {}, [h("span", { class: "tr__key" }), I.t("at.leg.before")]) : null,
       bars.some(function (x) { return x.hot; }) ? h("span", {}, [h("span", { class: "tr__key is-attack" }), I.t("at.leg.attack")]) : null,

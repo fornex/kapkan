@@ -834,7 +834,7 @@
     },
 
     enums: {
-      direction: { incoming: "Entrant", outgoing: "Sortant" },
+      direction: { incoming: "Entrante", outgoing: "Sortante" },
       scope: { host: "Hôte", group: "Groupe" },
       method: { dataplane: "Rejet dans le noyau (XDP)", blackhole: "Blackhole (RTBH)", flowspec: "FlowSpec", divert: "Redirection vers scrubber" },
       banState: { active: "Actif", withdrawn: "Retiré", rejected: "Rejeté" },

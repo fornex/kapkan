@@ -648,7 +648,6 @@ textarea.input { height: auto; padding: 8px 12px; }
 .at-row__ip { font-size: 15px; line-height: 22px; font-weight: 500; text-align: left; overflow-wrap: anywhere; }
 .at-row__ip.mono { font-size: 15px; }
 .at-row__fig { font-size: 15px; line-height: 22px; font-weight: 500; }
-.at-row__force .at-row__sub { white-space: nowrap; }
 .at-row__fig.is-attack { color: var(--active); }
 .at-row__sub { font-size: var(--t-sm); line-height: 18px; color: var(--muted); }
 .at-row.is-open .hs-exp .ico { transform: rotate(180deg); }
@@ -757,6 +756,8 @@ textarea.input { height: auto; padding: 8px 12px; }
   position: absolute; right: 0; top: -8px; padding-left: 6px;
   background: var(--surface); font-size: 11px; line-height: 16px; color: var(--muted);
 }
+/* the label hides the line under it, so it takes its card's own colour */
+.tcard .at-chart__grid span, .at-row__detail .at-chart__grid span { background: var(--inset); }
 .at-chart__plot { position: absolute; top: 0; bottom: 0; left: 0; right: 64px; }
 .at-chart__bars { position: absolute; inset: 0; display: flex; align-items: flex-end; gap: 3px; }
 .at-chart__bar { flex: 1 1 0; min-width: 2px; border-radius: 2px 2px 1px 1px; background: var(--border-strong); }
@@ -845,17 +846,28 @@ textarea.input { height: auto; padding: 8px 12px; }
 @media (max-width: 899px) {
   .at-head__title { font-size: 26px; line-height: 32px; }
 }
-/* narrow: a row is a card — address and buttons, then the facts in pairs */
-@media (max-width: 700px) {
+/* too narrow for eight columns: a row folds into two lines, so that its button
+   is never past the edge */
+@media (max-width: 1007px) {
   .at-live__table { min-width: 0; }
+  .at-live .hs-head { display: none; }
+  .at-row:first-child { border-top: 0; }
   .at-row__main {
-    grid-template-columns: minmax(0, 1fr) minmax(0, 1fr); gap: 12px; padding: 16px 0;
+    grid-template-columns: minmax(0, 1.3fr) minmax(0, 1fr) minmax(0, 1fr) minmax(70px, .6fr); gap: 12px 16px; padding: 16px 0;
+    grid-template-areas: "id dir prot exp" "vec force now time";
+  }
+  .at-row__id { grid-area: id; } .at-row__dir { grid-area: dir; } .at-row__vec { grid-area: vec; }
+  .at-row__force { grid-area: force; } .at-row__now { grid-area: now; }
+  .at-row__prot { grid-area: prot; } .at-row__time { grid-area: time; text-align: right; }
+  .at-row .hs-exp { grid-area: exp; justify-self: end; }
+}
+/* a phone: address and button, then the facts in pairs */
+@media (max-width: 700px) {
+  .at-row__main {
+    grid-template-columns: minmax(0, 1fr) minmax(0, 1fr); gap: 12px;
     grid-template-areas: "id exp" "dir dir" "vec vec" "force now" "prot time";
   }
-  .at-row:first-child { border-top: 0; }
-  .at-row__id { grid-area: id; } .at-row__dir { grid-area: dir; } .at-row__vec { grid-area: vec; }
-  .at-row__force { grid-area: force; } .at-row__now { grid-area: now; text-align: right; }
-  .at-row__prot { grid-area: prot; } .at-row__time { grid-area: time; text-align: right; }
+  .at-row__now { text-align: right; }
 }
 @media (max-width: 560px) {
   /* five times to the second do not fit a phone: the ends and the middle stay */

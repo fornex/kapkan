@@ -317,7 +317,7 @@
       "at.ended.filtered": "Ninguno coincide con los filtros.",
       "at.col.start": "Inicio",
       "at.col.target": "Objetivo",
-      "at.col.dir": "Dirección",
+      "at.col.dir": "Sentido",
       "at.col.vector": "Vector",
       "at.col.force": "Intensidad",
       "at.col.time": "Duración",

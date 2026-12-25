@@ -85,19 +85,20 @@
     var bigOutPps = big(I.t("ov.egress"), "var(--chart-out)", ctx.agg.out_pps, "ovOutPps", pk);
 
     /* A host's small line has no room for an axis, so the two numbers that make
-       it readable stand under it: how long it is and how high it reaches. The
-       boot prefill repeats the first answer, so only as many samples are drawn
-       as there were polls. */
+       it readable stand under it: how long it is and how high it reaches. Its
+       samples carry their own times: the engine drops a quiet host from the
+       list, so a host has gaps the page's own polls do not. */
     function hostCard(host, buf, field, fmt, calm) {
-      var n = Math.min((buf[host.target] || []).length, b.ovT.length), series = (buf[host.target] || []).slice(-n);
+      var times = [], series = [], all = buf[host.target] || [];
+      (b.hostT[host.target] || []).forEach(function (t, i) { if (t) { times.push(t); series.push(all[i]); } });
+      var n = times.length, span = n > 1 ? times[n - 1] - times[0] : 0;
       var peak = Math.max.apply(null, series.concat(host.rates[field] || 0));
-      var span = n > 1 ? b.ovT[b.ovT.length - 1] - b.ovT[b.ovT.length - n] : 0;
       return h("div", { class: "tcard" }, [
         h("div", { class: "tcard__head" }, [
           h("div", { class: "tcard__label mono", text: host.target }),
           h("div", { class: "tcard__now", style: { fontSize: "var(--t-md)" }, text: fmt(host.rates[field]) })
         ]),
-        h("div", { class: "tcard__chart", style: { height: "44px" } }, K.sparkline(n > 1 ? series : [host.rates[field] || 0], { color: host.in_attack ? "var(--active)" : calm, height: 44, top: peak || 1 })),
+        h("div", { class: "tcard__chart", style: { height: "44px" } }, K.sparkline(n > 1 ? series : [host.rates[field] || 0], { color: host.in_attack ? "var(--active)" : calm, height: 44, top: peak || 1, times: n > 1 ? times : null })),
         h("div", { class: "tcard__foot mono", text: span ? I.t("tr.spark.foot", { d: I.duration(span / 1000), v: fmt(peak) }) : I.t("ov.tr.collecting") })
       ]);
     }
@@ -124,19 +125,19 @@
     if (topHost) ctx.actions.loadTraffic(topHost.target);
     var historyBlock;
     if (st.available && st.points.length) {
-      /* the brain stamps buckets in UTC without saying so */
-      var hpts = st.points.map(function (p) { return { t: new Date(p.ts.replace(" ", "T") + "Z").getTime(), v: p.mbps }; });
+      var hpts = [];
+      st.points.forEach(function (p) { var d = edgeTime(p.ts); if (d) hpts.push({ t: d.getTime(), v: p.mbps }); });
       historyBlock = h("div", { class: "card mt-6" }, [
         h("div", { class: "card__head" }, [h("div", { class: "card__title" }, [w.icon("history"), h("span", { text: I.t("tr.history.title") })]), K.badge("badge--accent", st.key)]),
         h("div", { class: "card__body" }, [h("p", { class: "td-muted", text: I.t("tr.history.what", { t: st.key }) })]
-          .concat(hpts.length < 2 ? [] : K.axisChart(hpts, { color: "var(--chart-in)", fmt: bw, label: st.key })))
+          .concat(hpts.length < 2 ? [] : K.axisChart(hpts, { color: "var(--chart-in)", fmt: bw, label: st.key, gap: 90000 /* a minute a bucket: one missing is a gap */ })))
       ]);
     } else {
       historyBlock = h("div", { class: "mt-6" }, ext);
     }
 
     K.mount(root, [
-      V.viewHead(I.t("nav.traffic"), I.t("tr.window", { d: I.duration(b.ovT.length > 1 ? (b.ovT[b.ovT.length - 1] - b.ovT[0]) / 1000 : 0) })),
+      V.viewHead(I.t("nav.traffic"), b.ovT.length > 1 ? I.t("tr.window", { d: I.duration((b.ovT[b.ovT.length - 1] - b.ovT[0]) / 1000) }) : I.t("ov.tr.collecting")),
       h("div", { class: "card" }, [
         h("div", { class: "card__head" }, [h("div", { class: "card__title" }, [w.icon("activity"), h("span", { text: I.t("tr.aggregate.mbps") })]), K.badge("badge--calm", I.t("tr.live"), "dot")]),
         h("div", { class: "card__body" }, h("div", { class: "cols-2" }, [bigIn, bigOut]))
