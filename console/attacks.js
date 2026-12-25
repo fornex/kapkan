@@ -1,11 +1,11 @@
-/* attacks.js — the Attacks section: every attack in one place (a card for
-   each one going on, a table of the ones that ended) and one attack's own
+/* attacks.js — the Attacks section: every attack in one place (a table of
+   the ones going on, a table of the ones that ended) and one attack's own
    page, which replaced the side drawer.
 
    Read from what the console already polls (attacks, bans, hosts, status);
    no new endpoint. The charts draw what app.js samples on every poll for
    each live attack (state.buf.atk): the attack's own rates, which the engine
-   re-reads on every request, so a card shows the attack as it is now, not as
+   re-reads on every request, so a row shows the attack as it is now, not as
    it was when it was caught. What the API does not keep is not made up: a
    peak is shown only where this page saw it, and the time of each rung is
    the ladder's (start + after_seconds), which is when the engine moves up. */
@@ -14,7 +14,7 @@
   var K = w.K, I = w.I18N, h = K.h, V = w.Views;
   var A = K.atk, ACT = A.ACT, actName = A.actName, toneOf = A.toneOf, chip = A.chip, targetOf = A.targetOf,
       mult = A.mult, multText = A.multText, startedMs = A.startedMs, protOf = A.protOf,
-      nextRung = A.nextRung, countdown = K.countdown, splitUnit = K.splitUnit, arrowBtn = K.arrowBtn;
+      nextRung = A.nextRung, countdown = K.countdown, splitUnit = K.splitUnit, niceCeil = K.niceCeil;
 
   /* ===================== reading an attack ===================== */
   function isGroup(a) { return a.scope === "group"; }
@@ -146,15 +146,6 @@
     }
     return out;
   }
-  /* a round top for a scale, close above the value: 520k reads against 600k,
-     not against a million that leaves half the chart empty */
-  var NICE = [1, 1.2, 1.5, 2, 2.5, 3, 4, 5, 6, 8, 10];
-  function niceCeil(v) {
-    if (!(v > 0)) return 1;
-    var p = Math.pow(10, Math.floor(Math.log(v) / Math.LN10)), n = v / p;
-    for (var i = 0; i < NICE.length; i++) if (n <= NICE[i] + 1e-9) return NICE[i] * p;
-    return 10 * p;
-  }
   function withdrawBtn(a, ctx, large) {
     return h("button", { class: "btn at-withdraw" + (large ? " is-lg" : ""), attrs: { type: "button", "data-act": "withdraw" }, text: I.t("at.withdraw"),
       onclick: function (e) { ctx.actions.withdraw(e.currentTarget, a.target, protOf(a, ctx)); } });
@@ -175,31 +166,6 @@
     }
     var share = c.confidence ? I.t("at.vsub.share", { p: I.pct(c.confidence) }) : "";
     return [head, share].filter(Boolean).join(" · ");
-  }
-
-  /* The card's chart: the attack's metric over the minutes this page has
-     seen, red from the moment it was caught, the threshold dashed across. */
-  var SPARK_BARS = 30;
-  function spark(a, ctx) {
-    var pts = samples(ctx, a, "v");
-    if (pts.length < 2) return h("div", { class: "at-spark is-empty" }, h("span", { text: I.t("at.spark.wait") }));
-    var bars = buckets(pts, SPARK_BARS, startedMs(a), a.active ? Infinity : endedMs(a));
-    var max = a.threshold || 0;
-    bars.forEach(function (x) { if (x.v > max) max = x.v; });
-    max = (max || 1) * 1.1;
-    var aria = I.t("at.spark.aria", { m: a.metric, t: targetName(a), from: fmtMetric(pts[0].v, a.metric),
-      to: fmtMetric(pts[pts.length - 1].v, a.metric), thr: fmtMetric(a.threshold, a.metric) });
-    var kids = [h("div", { class: "at-spark__bars", attrs: { role: "img", "aria-label": aria } }, bars.map(function (x) {
-      var el = h("span", { class: "at-spark__bar" + (x.hot ? " is-attack" : "") });
-      el.style.height = Math.max(4, Math.round(x.v / max * 100)) + "%";
-      return el;
-    }))];
-    if (a.threshold) {
-      var line = h("span", { class: "at-spark__thr", attrs: { "aria-hidden": "true" } });
-      line.style.bottom = Math.round(a.threshold / max * 100) + "%";
-      kids.push(line);
-    }
-    return h("div", { class: "at-spark" }, kids);
   }
 
   /* the ladder as segments, the rungs reached in their colours, each named
@@ -225,41 +191,63 @@
     return h("div", { class: "at-rung" }, kids);
   }
 
-  function card(a, ctx) {
-    var m = mult(a), group = isGroup(a), t0 = startedMs(a), r = a.rates || {};
-    var meta = [
-      group ? I.t("at.card.sum") : I.t("at.card.group", { g: a.group }),
-      I.t(a.direction === "outgoing" ? "at.dir.out" : "at.dir.in"),
-      I.t("at.card.since", { t: I.timeShort(new Date(t0)), d: I.duration((Date.now() - t0) / 1000) })
-    ].join(" · ");
-    var acts = [];
-    if (ctx.role === "operator" && A.withdrawable(a, ctx)) acts.push(withdrawBtn(a, ctx));
-    return h("article", { class: "at-card", attrs: { "aria-label": I.t("at.card.aria", { t: targetName(a) }), "data-akey": A.key(a) } }, [
-      h("div", { class: "at-card__head" }, [
-        h("div", { class: "at-card__id" }, [
-          h("div", { class: "at-card__ip" + (group ? "" : " mono"), text: targetName(a) }),
-          h("div", { class: "at-card__meta", text: meta })
+  /* One attack going on: a row, and under it, when opened, the chart with its
+     scale and the ladder. The address opens the attack's own page. */
+  function liveRow(a, ctx) {
+    var m = mult(a), group = isGroup(a), t0 = startedMs(a), r = a.rates || {}, prot = protNow(a, ctx), nx = nextRung(a);
+    var openKey = "atk:" + A.key(a), open = ctx.state.expanded.has(openKey);
+    return h("li", { class: "at-row" + (open ? " is-open" : ""), attrs: { "aria-label": I.t("at.card.aria", { t: targetName(a) }), "data-akey": A.key(a) } }, [
+      h("div", { class: "at-row__main" }, [
+        h("div", { class: "at-row__id" }, [
+          h("button", { class: "at-link at-row__ip" + (group ? "" : " mono"), attrs: { type: "button", "aria-label": openLabel(a), "data-act": "open" }, text: targetName(a),
+            onclick: function () { ctx.actions.openAttack(a); } }),
+          h("div", { class: "at-row__sub", text: group ? I.t("at.card.sum") : I.t("at.card.group", { g: a.group }) })
         ]),
-        arrowBtn(openLabel(a), function () { ctx.actions.openAttack(a); }, "open")
-      ]),
-      h("div", { class: "at-card__vec" }, [
-        h("span", { class: "at-vec", text: I.label("attackType", a.classification.type) }),
-        h("span", { class: "at-card__vsub", text: vectorSub(a) })
-      ]),
-      h("div", { class: "at-card__force" }, [
-        h("div", {}, [
-          h("div", { class: "at-card__mag" + (m != null && m >= 1 ? " is-attack" : ""), text: m != null ? multText(m) + "×" : "—" }),
-          h("div", { class: "at-card__cap", text: I.t(m != null && m < 1 ? "at.card.ofthr" : "ac.overthreshold") })
+        h("div", { class: "at-row__dir" }, A.dirTag(a)),
+        h("div", { class: "at-row__vec" }, [
+          h("div", { text: I.label("attackType", a.classification.type) }),
+          h("div", { class: "at-row__sub", text: vectorSub(a) })
         ]),
-        h("div", { class: "at-card__rate" }, [
-          h("div", { class: "mono at-card__now", text: I.pps(r.pps || 0) + " · " + I.mbps(r.mbps || 0) }),
-          h("div", { class: "mono at-card__thr", text: I.t("at.card.thr", { v: fmtMetric(a.threshold, a.metric) }) })
-        ])
+        h("div", { class: "at-row__force" }, [
+          h("div", { class: "at-row__fig mono" + (m != null && m >= 1 ? " is-attack" : ""), text: m != null ? multText(m) + "×" : "—" }),
+          h("div", { class: "at-row__sub", text: I.t("at.card.thr", { v: fmtMetric(a.threshold, a.metric) }) })
+        ]),
+        h("div", { class: "at-row__now" }, [
+          h("div", { class: "at-row__fig mono", text: I.mbps(r.mbps || 0) }),
+          h("div", { class: "at-row__sub mono", text: I.pps(r.pps || 0) })
+        ]),
+        h("div", { class: "at-row__time" }, [
+          h("div", { class: "at-row__fig mono" }, K.since(t0)),
+          h("div", { class: "at-row__sub", text: I.t("at.row.since", { t: whenText(t0) }) })
+        ]),
+        h("div", { class: "at-row__prot" }, [
+          chip(prot),
+          nx ? h("div", { class: "at-row__sub" }, [I.t("at.rung.next", { action: actName(nx.action) }) + " ", countdown(nx.atMs)]) : null
+        ]),
+        h("button", { class: "icon-btn icon-btn--sm hs-exp", attrs: { type: "button", "aria-expanded": String(open), "data-act": "expand",
+          "aria-label": I.t(open ? "at.row.collapse" : "at.row.expand", { t: targetName(a) }) },
+          onclick: function () { ctx.actions.toggleHost(openKey); } }, w.icon("chevron-down"))
       ]),
-      spark(a, ctx),
-      h("div", { class: "at-card__rungs" }, [stepsBar(a, ctx), rungLine(a, ctx)]),
-      acts.length ? h("div", { class: "at-card__acts" }, acts) : null
+      open ? liveDetail(a, ctx, t0) : null
     ]);
+  }
+  function liveDetail(a, ctx, t0) {
+    var pts = samples(ctx, a, "v"), fmt = function (v) { return fmtMetric(v, a.metric); };
+    var kids = [h("p", { class: "hs-detail__title", text: I.t("at.row.chart", { m: I.label("metric", a.metric) }) })];
+    kids = kids.concat(pts.length < 2 ? note(I.t("at.chart.wait")) : bigChart(a, ctx, pts, a.metric, fmt, t0, Infinity));
+    return h("div", { class: "hs-detail at-row__detail" }, kids.concat([
+      h("div", { class: "at-row__ladder" }, [stepsBar(a, ctx), rungLine(a, ctx)]),
+      ctx.role === "operator" && A.withdrawable(a, ctx) ? h("div", {}, withdrawBtn(a, ctx)) : null
+    ]));
+  }
+  function liveCard(ctx, shown) {
+    var col = function (k, cls) { return h("span", { class: cls || null, text: I.t(k) }); };
+    return h("section", { class: "ov-card at-live", attrs: { "aria-label": I.t("nav.attacks") } }, h("div", { class: "hs-scroll" }, h("div", { class: "at-live__table" }, [
+      h("div", { class: "at-row__main hs-head", attrs: { "aria-hidden": "true" } }, [
+        col("at.col.target"), col("at.col.dir"), col("at.col.vector"), col("at.col.force"), col("hs.col.traffic"), col("at.col.time"), col("at.col.prot"), h("span")
+      ]),
+      h("ul", { class: "hs-list" }, shown.map(function (a) { return liveRow(a, ctx); }))
+    ])));
   }
 
   /* ---------- the filters ---------- */
@@ -355,6 +343,7 @@
           onclick: function (ev) { ev.stopPropagation(); open(); } }),
         h("span", { class: "at-tbl__muted", text: " · " + (isGroup(a) ? I.t("at.card.sum") : a.group) })
       ]),
+      h("td", {}, A.dirTag(a)),
       h("td", { text: I.label("attackType", a.classification.type) }),
       h("td", { class: "num", text: I.duration((endedMs(a) - startedMs(a)) / 1000) }),
       h("td", { class: "at-tbl__end" }, [chip(e.method), e.note ? h("span", { class: "at-tbl__muted", text: " " + e.note }) : null])
@@ -374,7 +363,7 @@
     ]))];
     if (ended.length) {
       kids.push(h("div", { class: "at-tbl__wrap" }, h("table", { class: "at-tbl" }, [
-        h("thead", {}, h("tr", {}, [th("at.col.start"), th("at.col.target"), th("at.col.vector"), th("at.col.lasted", "num"), th("at.col.end")])),
+        h("thead", {}, h("tr", {}, [th("at.col.start"), th("at.col.target"), th("at.col.dir"), th("at.col.vector"), th("at.col.lasted", "num"), th("at.col.end")])),
         h("tbody", {}, rows.map(function (a) { return endedRow(a, ctx); }))
       ])));
     }
@@ -409,10 +398,10 @@
     } else if (!shown.length) {
       body = h("section", { class: "ov-card at-calm" }, [h("p", { class: "ov-card__sub", text: I.t("at.none.filtered") }), h("div", {}, resetBtn(ctx))]);
     } else {
-      body = h("div", { class: "at-grid" }, shown.map(function (a) { return card(a, ctx); }));
+      body = liveCard(ctx, shown);
     }
 
-    /* the cards re-sort on every poll by how far over threshold they are */
+    /* the rows re-sort on every poll by how far over threshold they are */
     K.keepFocus(root, function () {
       K.mount(root, [
         V.viewHead(I.t("nav.attacks"), sub, act.length || rec.length ? [search] : null),
@@ -456,11 +445,10 @@
 
   function pageHead(a, ctx) {
     var group = isGroup(a), type = I.label("attackType", a.classification.type);
-    var pills = [];
+    var pills = [A.dirTag(a)];
     if (a.active) pills.push(h("span", { class: "at-pill is-attack" }, [h("span", { class: "at-pill__dot", attrs: { "aria-hidden": "true" } }), I.t("at.p.going") + " ", K.since(startedMs(a))]));
     else pills.push(h("span", { class: "at-pill", text: I.t("at.p.ended", { t: I.time(new Date(endedMs(a))), d: I.duration((endedMs(a) - startedMs(a)) / 1000) }) }));
     pills.push(h("span", { class: "at-pill is-line", text: group ? I.t("at.card.sum") : I.t("at.card.group", { g: a.group }) }));
-    pills.push(h("span", { class: "at-pill is-line", text: I.t(a.direction === "outgoing" ? "at.p.out" : "at.dir.in") }));
     var acts = [h("button", { class: "btn at-btn", attrs: { type: "button" }, onclick: function () { copySummary(a, ctx); } },
       [w.icon("copy"), h("span", { text: I.t("at.p.copy") })])];
     if (ctx.role === "operator" && a.active && A.withdrawable(a, ctx)) acts.push(withdrawBtn(a, ctx, true));

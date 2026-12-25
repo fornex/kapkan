@@ -75,10 +75,10 @@
     attackKey: null,
     atkMetric: null,
     expanded: new Set(),
-    buf: { aggIn: [], aggOut: [], aggInPps: [], aggOutPps: [], attacks: [], bans: [], hosts: [], inAttack: [], hostPps: {}, hostMbps: {},
-      ovIn: [], ovInPps: [], ovT: [], ovHot: [],
+    buf: { attacks: [], bans: [], hosts: [], inAttack: [], hostPps: {}, hostMbps: {},
+      ovIn: [], ovInPps: [], ovOut: [], ovOutPps: [], ovT: [], ovHot: [],
       /* per attack: fifteen minutes of timestamped samples of its own rates,
-         for the Attacks cards and the attack page (see trackAttacks) */
+         for the Attacks rows and the attack page (see trackAttacks) */
       atk: {},
       /* per host: fifteen minutes of its traffic in buckets (see trackHosts) */
       hostHist: {}, hostBucketMs: HOST_BUCKET_MS, hostBuckets: HOST_BUCKETS },
@@ -137,12 +137,11 @@
   function pushBuf(at) {
     var s = API.getStatus(), agg = API.aggregate(), hostsData = API.getHosts().hosts;
     var b = state.buf;
-    push(b.aggIn, agg.in_mbps); push(b.aggOut, agg.out_mbps);
-    push(b.aggInPps, agg.in_pps); push(b.aggOutPps, agg.out_pps);
     push(b.attacks, s.active_attacks); push(b.bans, s.active_bans);
     push(b.hosts, hostsData.length); push(b.inAttack, s.active_attacks > 0);
     if (at) {
       pushOv(b.ovIn, agg.in_mbps); pushOv(b.ovInPps, agg.in_pps);
+      pushOv(b.ovOut, agg.out_mbps); pushOv(b.ovOutPps, agg.out_pps);
       pushOv(b.ovT, at); pushOv(b.ovHot, s.active_attacks > 0);
     }
     hostsData.forEach(function (host) {
@@ -185,7 +184,7 @@
     e.n = 0; e.sum = [0, 0, 0, 0, 0, 0]; e.hotIn = false; e.hotOut = false;
   }
   /* Per attack (K.atk.key), fifteen minutes of timestamped samples of its own
-     rates: what the Attacks cards and the attack page draw. The engine re-reads
+     rates: what the Attacks rows and the attack page draw. The engine re-reads
      a live attack's rates on every request, so these move with the attack. v
      is the metric that fired; pps, mbps and fps are the totals. A buffer
      starts when the attack is first seen, stops when it ends, and is dropped

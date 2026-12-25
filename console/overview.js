@@ -444,7 +444,7 @@
       }
       actions.push(arrowBtn(I.t("ov.at.open", { t: targetOf(a) }), function () { ctx.actions.openAttack(a); }, "open"));
       return h("div", { class: "atk", attrs: { "data-akey": K.atk.key(a) } }, [
-        h("div", {}, [h("div", { class: "atk__ip mono", text: targetOf(a) }), h("div", { class: "atk__sub", text: (a.scope === "group" ? I.label("scope", "group") : a.group) + " · " + I.label("direction", a.direction) })]),
+        h("div", {}, [h("div", { class: "atk__ip mono", text: targetOf(a) }), h("div", { class: "atk__sub", text: a.scope === "group" ? I.label("scope", "group") : a.group }), K.atk.dirTag(a)]),
         h("div", {}, [h("div", { class: "atk__vec", text: I.label("attackType", a.classification.type) }), h("div", { class: "atk__sub", text: vline })]),
         h("div", {}, [h("div", { class: "atk__mag", text: m != null ? multText(m) + "×" : "—" }),
           h("div", { class: "atk__sub mono", text: I.t("ov.at.msub", { rate: I.abbr(a.rate, a.metric), thr: I.abbr(a.threshold) }) })]),

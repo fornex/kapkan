@@ -157,9 +157,12 @@
   }
 
   /* ---------- charts (hand-rolled SVG) ---------- */
-  function buildPath(values, wd, ht, pad) {
+  /* `top` fixes the scale to 0..top, for a chart whose axis is printed; without
+     it the line fills the height between its own lowest and highest value */
+  function buildPath(values, wd, ht, pad, top) {
     var n = values.length; if (n < 2) values = values.concat(values), n = values.length;
     var mn = Math.min.apply(null, values), mx = Math.max.apply(null, values);
+    if (top) { mn = 0; mx = top; }
     if (mx === mn) { mx = mn + 1; }
     var rng = mx - mn, innerH = ht - pad * 2, innerW = wd;
     var pts = values.map(function (v, i) {
@@ -174,7 +177,7 @@
   function sparkline(values, opts) {
     opts = opts || {};
     var wd = 100, ht = opts.height || 34, color = opts.color || "var(--accent)";
-    var p = buildPath(values, wd, ht, 3);
+    var p = buildPath(values, wd, ht, 3, opts.top);
     var el = svg("svg", { viewBox: "0 0 " + wd + " " + ht, preserveAspectRatio: "none" }, [
       opts.area !== false ? svg("path", { d: p.area, class: "spark-area" }) : null,
       svg("path", { d: p.line, class: "spark-line" })
@@ -187,9 +190,10 @@
   function areaChart(values, opts) {
     opts = opts || {};
     var wd = 300, ht = opts.height || 72, color = opts.color || "var(--chart-in)";
-    var p = buildPath(values, wd, ht, 4);
+    var p = buildPath(values, wd, ht, opts.top ? 0 : 4, opts.top);
     var children = [];
-    [0.25, 0.5, 0.75].forEach(function (f) {
+    /* an axisChart draws its own lines, where its labels are */
+    if (!opts.top) [0.25, 0.5, 0.75].forEach(function (f) {
       children.push(svg("line", { x1: 0, x2: wd, y1: ht * f, y2: ht * f, class: "chart-axis" }));
     });
     if (opts.markerFrac != null) {
@@ -203,6 +207,38 @@
     el.querySelector(".spark-area").style.fill = color;
     el.querySelector(".spark-line").style.stroke = color;
     return el;
+  }
+
+  /* a round top for a scale, close above the value: 520k reads against 600k,
+     not against a million that leaves half the chart empty */
+  var NICE = [1, 1.2, 1.5, 2, 2.5, 3, 4, 5, 6, 8, 10];
+  function niceCeil(v) {
+    if (!(v > 0)) return 1;
+    var p = Math.pow(10, Math.floor(Math.log(v) / Math.LN10)), n = v / p;
+    for (var i = 0; i < NICE.length; i++) if (n <= NICE[i] + 1e-9) return NICE[i] * p;
+    return 10 * p;
+  }
+  /* A line chart that can be read: volume on the right, from zero to a round
+     top, and the time of day below. pts is [{t: ms, v}], oldest first; fmt
+     prints a value; label names the chart for a screen reader. */
+  function axisChart(pts, opts) {
+    var top = 0, n = pts.length, max = 0;
+    pts.forEach(function (p) { if (p.v > max) max = p.v; });
+    top = niceCeil(max * 1.02);
+    var span = pts[n - 1].t - pts[0].t, clock = function (d) { return span < 240000 ? I.time(d) : I.timeShort(d); };
+    var chart = h("div", { class: "at-chart ax-chart", attrs: { role: "img",
+      "aria-label": I.t("ax.aria", { what: opts.label, d: I.duration(span / 1000), now: opts.fmt(pts[n - 1].v), max: opts.fmt(max) }) } }, [
+      h("div", { class: "at-chart__grid is-top" }, h("span", { class: "mono", text: opts.fmt(top) })),
+      h("div", { class: "at-chart__grid is-mid" }, h("span", { class: "mono", text: opts.fmt(top / 2) })),
+      h("div", { class: "at-chart__grid is-zero" }, h("span", { class: "mono", text: "0" })),
+      h("div", { class: "at-chart__plot" }, areaChart(pts.map(function (p) { return p.v; }), { color: opts.color, height: 150, top: top }))
+    ]);
+    var labels = [];
+    [0, 0.25, 0.5, 0.75, 1].forEach(function (q) {
+      var s = clock(new Date(pts[Math.round(q * (n - 1))].t));
+      if (labels.indexOf(s) < 0) labels.push(s);
+    });
+    return [chart, h("div", { class: "at-chart__axis mono", attrs: { "aria-hidden": "true" } }, labels.map(function (s) { return h("span", { text: s }); }))];
   }
 
   /* ---------- ACTION / METHOD PRESENTATION ----------
@@ -398,6 +434,14 @@
   /* what an attack is on: a group's name, a carpet attack's prefix, an address */
   function targetOf(a) { return a.scope === "group" ? a.group : a.scope === "prefix" && a.prefix ? a.prefix : a.target; }
   function attackMult(a) { return a.threshold ? a.rate / a.threshold : null; }
+  /* Which way an attack goes, told apart by colour, arrow and word: an incoming
+     one is aimed at the host, an outgoing one is sent BY it, and the two call
+     for different people. The colours are the traffic charts' own. */
+  function dirTag(a) {
+    var out = a.direction === "outgoing";
+    return h("span", { class: "dir-tag " + (out ? "is-out" : "is-in"), attrs: { title: I.t(out ? "at.dir.out.hint" : "at.dir.in.hint") } },
+      [w.icon(out ? "arrow-up" : "arrow-down"), h("span", { text: I.label("direction", out ? "outgoing" : "incoming") })]);
+  }
   function multText(m) { return m >= 10 ? I.num(Math.round(m)) : I._nf1.format(m); }
   function startedMs(a) { return new Date(a.started_at).getTime(); }
   /* The protection an attacked address has right now: the method of its live
@@ -588,7 +632,7 @@
   w.K = {
     h: h, svg: svg, clear: clear, mount: mount, append: append,
     badge: badge, modeBadge: modeBadge, postureChip: postureChip, watchChip: watchChip, offlineChip: offlineChip,
-    sparkline: sparkline, areaChart: areaChart,
+    sparkline: sparkline, areaChart: areaChart, axisChart: axisChart, niceCeil: niceCeil,
     ladder: ladder,
     kernelRules: kernelRules, bytesFmt: bytesFmt, staleTag: staleTag, keepFocus: keepFocus, canonIP: canonIP,
     rejection: rejection, toast: toast, popover: popover, confirm: confirm, closeConfirm: closeConfirm,
@@ -598,7 +642,7 @@
     countdown: countdown, since: since, splitUnit: splitUnit, arrowBtn: arrowBtn,
     atk: {
       ACT: ACT, actName: actName, actTone: actTone, toneOf: actToneClass, chip: methodChip, targetOf: targetOf, mult: attackMult, multText: multText,
-      startedMs: startedMs, protOf: protOf, withdrawable: withdrawable, mitigating: mitigating, nextRung: nextRung, ladderFrom: ladderFrom, key: attackKey
+      startedMs: startedMs, protOf: protOf, withdrawable: withdrawable, mitigating: mitigating, nextRung: nextRung, ladderFrom: ladderFrom, key: attackKey, dirTag: dirTag
     }
   };
 })(window);
