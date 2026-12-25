@@ -93,6 +93,9 @@ func (a *App) ApplyReload(cfg *config.Config) {
 	// place to re-state a configuration smell that is legal but should not
 	// stay — an agent token nothing binds to a node (edge-spec §9 risk 6).
 	WarnUnboundAgentTokens(a.log, cfg)
+	if a.Engine != nil {
+		a.applyTrusted(cfg)
+	}
 	if a.Dataplane == nil {
 		if cfg.DataplaneEnabled() {
 			a.log.Warn("dataplane.enabled was turned on in the configuration file, but attaching " +

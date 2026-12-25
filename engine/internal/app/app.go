@@ -96,6 +96,7 @@ func New(store *config.Store, log *slog.Logger) (*App, error) {
 		}
 	}
 	a.Engine = engine.New(store, engineOpts...)
+	a.applyTrusted(cfg)
 
 	// The mitigator, holding the data plane as its backend for `action:
 	// dataplane` rungs.

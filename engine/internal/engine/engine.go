@@ -20,7 +20,10 @@ import (
 	"net/netip"
 	"strconv"
 	"sync"
+	"sync/atomic"
 	"time"
+
+	"github.com/gaissmai/bart"
 
 	"github.com/kapkan-io/kapkan/internal/config"
 	"github.com/kapkan-io/kapkan/internal/flow"
@@ -212,6 +215,8 @@ type Engine struct {
 	// geo optionally attributes sample sources to ASN/country. nil disables
 	// enrichment; the resolver is read-only and safe for concurrent use.
 	geo geoip.Resolver
+	// trusted holds the networks left out of detection; nil when none are.
+	trusted atomic.Pointer[bart.Lite]
 
 	events chan Event
 	// ongoing carries AttackOngoing heartbeats on a SEPARATE channel from the
@@ -344,7 +349,8 @@ func (e *Engine) shardFor(addr netip.Addr) *shard {
 // inside the configured networks, and additionally as outgoing for its
 // source when outgoing detection is enabled and the source is inside the
 // networks. Everything else returns immediately so unmonitored traffic costs
-// nothing beyond the prefix lookups.
+// nothing beyond the prefix lookups. A flow whose remote end is a trusted
+// network (see SetTrusted) is counted in the trusted metrics and nowhere else.
 func (e *Engine) Process(f flow.Flow) {
 	cfg := e.store.Get()
 	rate := f.SamplingRate
@@ -362,7 +368,11 @@ func (e *Engine) Process(f flow.Flow) {
 			).Add(float64(f.Bytes * rate))
 		}
 		if r, ok := cfg.InboundRate(f.Exporter, f.InIf, rate); ok {
-			e.record(f.DstAddr, dirIn, f, r, epoch)
+			if e.isTrusted(f.SrcAddr) {
+				countTrusted(dirIn, &f, r)
+			} else {
+				e.record(f.DstAddr, dirIn, f, r, epoch)
+			}
 		}
 	}
 	if cfg.OutgoingEnabled && f.SrcAddr.IsValid() && cfg.InNetworks(f.SrcAddr) {
@@ -372,7 +382,11 @@ func (e *Engine) Process(f flow.Flow) {
 			).Add(float64(f.Bytes * rate))
 		}
 		if r, ok := cfg.OutboundRate(f.Exporter, f.OutIf, rate); ok {
-			e.record(f.SrcAddr, dirOut, f, r, epoch)
+			if e.isTrusted(f.DstAddr) {
+				countTrusted(dirOut, &f, r)
+			} else {
+				e.record(f.SrcAddr, dirOut, f, r, epoch)
+			}
 		}
 	}
 }

@@ -65,6 +65,18 @@ protected_whitelist: # these addresses are never banned, regardless of traffic
   - "203.0.113.1" # gateway / router
   - "203.0.113.2" # authoritative nameserver
 
+# Networks you vouch for: your own other sites, a private interconnect that
+# shares a physical port with transit. Traffic exchanged with them is left out of
+# detection. It is NOT a filter: a blackhole or rule started by other traffic
+# still drops theirs too. A source address can be forged, so a flood claiming one
+# of these is not seen; watch kapkan_engine_trusted_packets_total. List what you
+# own and nothing wider. asns needs geoip.asn_database.
+#
+# trusted_networks:
+#   prefixes:
+#     - "198.51.100.0/24"
+#   asns: [64500]
+
 thresholds: # per destination host, after sampling correction
   pps: 80000 # packets/sec
   mbps: 1000 # megabits/sec

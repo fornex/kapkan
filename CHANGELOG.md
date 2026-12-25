@@ -21,6 +21,11 @@ security-relevant.
 
 ### Config changes
 
+- **Added** `trusted_networks` (`prefixes`, `asns`): remote networks whose traffic is left out of
+  detection, in both directions. Off by default, no migration. `asns` needs `geoip.asn_database`.
+  The volume left out is in `kapkan_engine_trusted_bytes_total` and
+  `kapkan_engine_trusted_packets_total`. Install the new binary before you add the block: an older
+  one refuses the unknown key.
 - **Added** `notify.mattermost` (`webhook_url`, optional `channel`, `username`, `footer`): a native
   Mattermost channel. No migration: existing configs are unaffected, and a Slack channel pointed at
   a Mattermost webhook keeps working as before.

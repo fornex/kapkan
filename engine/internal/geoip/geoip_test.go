@@ -162,3 +162,38 @@ func TestNilAndInvalid(t *testing.T) {
 		t.Error("Lookup(invalid addr) ok = true, want false")
 	}
 }
+
+// TestASNNetworks: the walk returns exactly the asked systems' networks, IPv4 in
+// IPv4 form, and says which systems the database does not know.
+func TestASNNetworks(t *testing.T) {
+	db, err := Open(asnDB, "")
+	if err != nil {
+		t.Fatal(err)
+	}
+	t.Cleanup(func() { _ = db.Close() })
+	nets, found, err := db.ASNNetworks([]uint32{64500, 64502, 65535})
+	if err != nil {
+		t.Fatal(err)
+	}
+	got := make(map[string]bool, len(nets))
+	for _, n := range nets {
+		got[n.String()] = true
+	}
+	if len(got) != 2 || !got["198.51.100.0/24"] || !got["2001:db8:ffff::/48"] {
+		t.Errorf("networks = %v", nets)
+	}
+	if found[64500] != 1 || found[64502] != 1 || found[65535] != 0 || len(found) != 3 {
+		t.Errorf("found = %v", found)
+	}
+
+	country, err := Open("", countryDB)
+	if err != nil {
+		t.Fatal(err)
+	}
+	t.Cleanup(func() { _ = country.Close() })
+	for _, d := range []*DB{nil, country} {
+		if _, _, err := d.ASNNetworks([]uint32{64500}); err == nil {
+			t.Error("no ASN database, yet no error")
+		}
+	}
+}

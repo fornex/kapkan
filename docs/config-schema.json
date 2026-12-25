@@ -1278,6 +1278,27 @@
       "type": "object",
       "x-optional": true
     },
+    "trusted_networks": {
+      "additionalProperties": false,
+      "properties": {
+        "asns": {
+          "items": {
+            "minimum": 1,
+            "type": "integer"
+          },
+          "type": "array",
+          "x-optional": true
+        },
+        "prefixes": {
+          "items": {
+            "type": "string"
+          },
+          "type": "array",
+          "x-optional": true
+        }
+      },
+      "type": "object"
+    },
     "update_check": {
       "additionalProperties": false,
       "properties": {
