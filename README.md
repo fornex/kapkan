@@ -47,7 +47,7 @@ edge and the network-integration lab — lives at **[kapkan.io/docs](https://kap
 - **Scrub** with your own nodes: a second box running [`kapkan scrub`](#managed-scrubbing-nodes) takes the diverted traffic, is told exactly what to drop, and filters it in its own kernel — same binary, no second product.
 - **Front** your websites with [`kapkan edge`](#edge-nodes): a box running nginx or Angie becomes a managed HTTPS front — certificates issued on the node (ACME HTTP-01; keys never leave the box; no wildcards), configuration tested with `nginx -t` before every reload so a broken edit never goes live, HTTP/3 per zone where the node's build has the module, and requests decided on the node against each zone's per-source rate ceiling and verdict table, failing open by default. The brain distributes policy, never verdicts, so a node keeps serving from its cached document with the brain gone — and Kapkan never forwards a client's bytes.
 - **Challenge** before blocking: a zone's [proof-of-work rung](https://kapkan.io/docs/edge#the-proof-of-work-rung) serves a challenged client a page instead of the origin — seconds of CPU for a browser, a timed ticket without JavaScript — and the clearance it earns holds on every node serving the zone. In `auto` a flooding source is challenged before it is denied, and the whole zone once its admitted rate on a node reaches `auto.zone_rps`. In an incident an operator's [lever](https://kapkan.io/docs/edge#the-lever), from the API or the console, holds a zone under challenge for 60 s to 24 h — no reload, ending on time with or without the brain.
-- **Scale out** behind your own routing: [place zones on nodes](https://kapkan.io/docs/edge#placing-zones-on-nodes) along the hostgroups you already have, bind each node's `agent` token to that node (`api.tokens[].node`), and put several nodes behind one [anycast or ECMP address](https://kapkan.io/docs/edge-anycast). Your network announces and withdraws that address — Kapkan never steers a zone's traffic — and every rate ceiling, verdict table and TLS session cache stays per node, while clearances, the zones file and the lever are the fleet's.
+- **Scale out** behind your own routing: [place zones on nodes](https://kapkan.io/docs/edge#placing-zones-on-nodes) along the hostgroups you already have, bind each node's `agent` token to that node (`api.tokens[].node`), and put several nodes behind one [anycast or ECMP address](https://kapkan.io/docs/edge-anycast). Your network announces and withdraws that address — with `steering` on, each node tells its own BGP speaker whether to carry it, from what it sees on its own box, and the brain never steers — and every rate ceiling, verdict table and TLS session cache stays per node, while clearances, the zones file and the lever are the fleet's.
 - **Share** one instance among customers: a `tenant` label on a hostgroup — or on an edge zone, for a customer with hostnames and no prefixes — scopes an API token to that customer's attacks, bans, hosts, audit trail, zones, edge history and lever, default-deny and with no cross-tenant existence oracle ([multi-tenancy](#multi-tenancy)). The scoping is the API's: notifications and `/metrics` stay deployment-wide.
 - **Persist** (optional) attack, traffic, audit and edge history in [ClickHouse](#storage-optional) 21.4+ — for the edge, each zone's ten-second windows per node, its telling sources (denied, challenged or would-have-been; ordinary visitors are never stored) and the fleet's node events. Best-effort by contract: a slow or down ClickHouse costs rows, never detection.
 - **Safe by construction** — see [Safety model](#safety-model).
@@ -584,13 +584,13 @@ dataplane:
 Three properties are worth knowing before you deploy this:
 
 - **Liveness is the poll, never the report.** A node is alive because it keeps long-polling
-  the brain for rules. Its self-report (load, drop counts, version — shown in the console's
-  Nodes view) is *advisory*: a compromised node token could inflate a report, but it can
-  never keep a dead node attracting diverted traffic, because nothing acts on the report.
-  For a *silent* death (power loss, a partition — nothing sends a FIN) the real detection
-  bound is `stale_after_seconds` **plus** the long-poll hold the node may be parked in (the
-  channel contract is ≤30 s) — size it against your blackhole tolerance with that sum in
-  mind.
+  the brain for rules. Its self-report (load, drop counts, version — shown in the Packet
+  filters on the console's Mitigation page) is *advisory*: a compromised node token could
+  inflate a report, but it can never keep a dead node attracting diverted traffic, because
+  nothing acts on the report. For a *silent* death (power loss, a partition — nothing sends
+  a FIN) the real detection bound is `stale_after_seconds` **plus** the long-poll hold the
+  node may be parked in (the channel contract is ≤30 s) — size it against your blackhole
+  tolerance with that sum in mind.
 - **The node choice is frozen per ban** and survives node loss. It is made once at ban time
   (preferring nodes that are actually polling) so a reload reordering the list never moves
   a victim mid-attack. When a node goes stale the sweep re-announces its victims toward a
@@ -677,10 +677,12 @@ longer than the poll's hold. Four things are worth knowing before you deploy thi
   coordinates ACME issuance for the zones it serves: give every node its own, bound with
   `node`, so a stolen one speaks for that node alone. Once any node has a placement scope, an
   unbound agent token is a config error.
-- **Kapkan renders configuration; it never steers traffic.** DNS, or an
+- **Kapkan renders configuration; the brain never steers traffic.** DNS, or an
   [anycast/ECMP address](https://kapkan.io/docs/edge-anycast) the nodes share, brings clients
-  to a node — your network's job — and a zone's certificate cannot be issued until its name
-  resolves to a node that serves it.
+  to a node — your network's job. With `steering` on in `edge.yaml`, a node tells its own BGP
+  speaker whether to carry each shared address, and only its own box (nothing listening on
+  `:443`, a non-TLS answer there, the address gone) or a drain takes one out. A zone's
+  certificate cannot be issued until its name resolves to a node that serves it.
 
 Installing a node end to end is [kapkan.io/docs/edge-install](https://kapkan.io/docs/edge-install);
 every zones key is in [kapkan.io/docs/zones](https://kapkan.io/docs/zones), every `edge.yaml` key
@@ -794,16 +796,16 @@ All endpoints are served on `api.listen`.
 | `POST /api/v1/dataplane/sources/unblock` | Remove one source block immediately (same `victim`/`source` body). |
 | `GET /api/v1/dataplane/rules` | The rule table a [scrub node](#managed-scrubbing-nodes) enforces, as a long poll (ETag'd); with `?node=<name>` the poll is that node's liveness signal. **`agent` or unscoped `operator` only** — not viewer; a node-bound token polls only as its node. |
 | `POST /api/v1/dataplane/nodes/{name}/report` | A scrub node's self-report (load, drop counts, version). Advisory by contract, never liveness. `agent` or unscoped `operator`; a node-bound token reports only as its node. |
-| `GET /api/v1/dataplane/nodes` | Scrub-node inventory for the console's Scrubbing nodes view: configured nodes, whether each is polling, its frozen ban count and its last self-report. Viewer rank, unscoped tokens only. |
+| `GET /api/v1/dataplane/nodes` | Scrub-node inventory for the Packet filters on the console's Mitigation page: configured nodes, whether each is polling, its frozen ban count and its last self-report. Viewer rank, unscoped tokens only. |
 | `GET /api/v1/edge/zones` | The zone document an [edge node](#edge-nodes) renders, as a long poll (ETag'd): the zones its placement covers — every zone for a bare `GET` — with origins, TLS floor and policy, plus the live ACME grants and challenges, the rung's signing keys and any lever. With `?node=<name>` the poll is that node's liveness signal. **`agent` or unscoped `operator` only** — not viewer; a node-bound token polls only as its node. |
-| `POST /api/v1/edge/nodes/{name}/report` | An edge node's self-report: version, terminator and live generation, certificates (metadata only) and each deciding zone's last ten-second window with its telling sources. Advisory by contract, never liveness; with [storage](#storage-optional) it also feeds the edge history. `agent` or unscoped `operator`; a node-bound token reports only as its node. |
+| `POST /api/v1/edge/nodes/{name}/report` | An edge node's self-report: version, terminator and live generation, certificates (metadata only), each deciding zone's last ten-second window with its telling sources, its report interval and, with `steering` on, what it asks its own BGP speaker to do with each steered address, when the speaker last read it and since when the node steers. Advisory by contract, never liveness; with [storage](#storage-optional) it also feeds the edge history. `agent` or unscoped `operator`; a node-bound token reports only as its node. |
 | `POST /api/v1/edge/nodes/{name}/acme/slot` (and `…/acme/challenges`) | The issuance coordinator, advisory and in memory: one node at a time orders a zone's certificate, and the slot holder's pending HTTP-01 challenge is fanned out to every node serving the zone. Only for zones the node's placement covers — any other is `404 unknown zone`, the answer a nonexistent zone gets; a `{"release": true}` touches only the caller's own grant and answers `204` for any zone name. `agent` or unscoped `operator`; a node-bound token only as its node. |
-| `GET /api/v1/edge/nodes` | Edge-node inventory for the console's Edge nodes view: liveness from the poll, placement scope and zones placed, the agent tokens bound to each node and the one that last polled as it, its last self-report — and `unbound_agent_tokens`, scrubbing-node tokens included. Viewer rank, unscoped tokens only. |
+| `GET /api/v1/edge/nodes` | Edge-node inventory for the console's Sites → Request filters tab: liveness from the poll, placement scope and zones placed, the agent tokens bound to each node and the one that last polled as it, its last self-report and the brain's reading of its steering (`steering`: what the node requests of its speaker, the addresses that speaker has not read for 30 s, whether the claim is `stale`) — and `unbound_agent_tokens`, scrubbing-node tokens included, and `steer_advice`, the common-cause advice in force. Viewer rank, unscoped tokens only. |
 | `GET /api/v1/edge/zones/status` | Every zone of the zones file merged with the alive nodes' reports — fleet rate, the challenge mode the nodes apply, watch-only nodes, certificates, placement, the lever in force — and the **would-be set**: who would be challenged, to read before a rung goes live. Viewer rank; a tenant-scoped token sees exactly its own zones. |
 | `POST /api/v1/edge/zones/{name}/challenge` (and `DELETE`) | [The lever](https://kapkan.io/docs/edge#the-lever): set a zone's rung to `manual` or `auto` with a **mandatory** TTL (60s-24h), whatever its `policy.challenge` says — `{"mode":"manual","ttl_seconds":1800,"reason":"…"}` — or clear it (`DELETE`, or `mode: off`); a zone in `policy.mode: none` is `409`, since nothing challenges there. Every node ends it on time, brain or no brain; it lives in the brain's memory, so a brain restart drops it. Audited. `operator` rank; a tenant-scoped operator on its own zones only — any other zone is `404 unknown zone`, exactly what a nonexistent one answers. |
 | `GET /api/v1/edge/history` | A zone's [edge history](https://kapkan.io/docs/storage#edge-history) summed into buckets over a range (`zone`, `from`/`to`, `step`; `node=` for unscoped tokens only). Viewer rank; a tenant-scoped token reads its own zones, and any other — nonexistent included — is one uniform `403`. `available: false`, not an error, without storage. |
 | `GET /api/v1/edge/history/sources` | The zone's telling sources over the range: who was denied, challenged, or would have been. Same scope and storage rules as `edge/history`. |
-| `GET /api/v1/edge/events` | The transitions the brain saw in the edge fleet — a node lost or back, a generation refused, a certificate issued or gone, a zone-wide challenge — newest first. Viewer rank, unscoped tokens only (the events name nodes). `available: false` without storage. |
+| `GET /api/v1/edge/events` | The transitions the brain saw in the edge fleet — a node lost or back, a generation refused, a certificate issued or gone, a zone-wide challenge, a steered address's verdict changed, steering advice raised or cleared — newest first. Viewer rank, unscoped tokens only (the events name nodes). `available: false` without storage. |
 | `GET /metrics` | Prometheus metrics. Unauthenticated. |
 | `GET /healthz` | Readiness probe: `503` until every component is up, `200` after. Unauthenticated (it leaks nothing) so an updater or supervisor can gate on it; the body also summarises the data plane's state. |
 
@@ -828,20 +830,22 @@ A self-contained web console (no build step, no external assets — embedded in 
 `go:embed`) is served on the same `api.listen` address at `/`. It polls the API and shows
 the live mode, active and recent attacks with their classification and flow samples, top
 talkers with learned baselines, the ban table, hostgroups, traffic history and a read-only
-settings view — plus manual ban/unban and config-reload controls. A **Scrubbing nodes** view
-appears when the config carries managed [scrubbing nodes](#managed-scrubbing-nodes): which
-are polling, how many bans each is holding, and each node's last self-report. With
-[edge nodes](#edge-nodes) configured, two more appear: **Edge** — every zone of the zones file
-with its fleet-wide rate, challenge state and placement (an unserved zone is flagged), the
+settings view — plus manual ban/unban and config-reload controls. The **Mitigation** page
+lists the **Packet filters** when the config carries managed
+[scrubbing nodes](#managed-scrubbing-nodes): which are polling, how many bans each is
+holding, and each node's last self-report. With [edge nodes](#edge-nodes) configured, a
+**Sites** section appears with two tabs: **Sites** — every zone of the zones file with its
+fleet-wide rate, challenge state and placement (an unserved zone is flagged), the
 **Who would be challenged** panel to read before a rung goes live, the lever for operators,
-and each zone's history and the fleet's events from storage — and **Edge nodes**, the fleet's
-inventory: liveness from the poll, the agent tokens bound to each node and the one that last
-polled as it, placement, and each node's reported version, terminator, HTTP/3 readiness and
-certificates, with a banner naming any unbound agent token. A tenant-scoped token sees only
-its own zones on Edge; both node inventories and the fleet's events are for unscoped tokens.
-It works fully on live data alone (no database required — only the history panels read
-[storage](#storage-optional)), the free answer to FastNetMon's per-user paid LiveView. Set
-`api.dashboard: false` to serve only the JSON API and metrics.
+and each zone's history and the fleet's events from storage — and **Request filters**, the
+fleet's inventory: liveness from the poll, the agent tokens bound to each node and the one
+that last polled as it, placement, and each node's reported version, terminator, HTTP/3
+readiness, certificates and the steering it requests of its own speaker, with a banner
+naming any unbound agent token and one per shared cause of steering advice. A tenant-scoped
+token sees only its own zones on Sites; both node inventories and the fleet's events are for
+unscoped tokens. It works fully on live data alone (no database required — only the history
+panels read [storage](#storage-optional)), the free answer to FastNetMon's per-user paid
+LiveView. Set `api.dashboard: false` to serve only the JSON API and metrics.
 
 ### Authentication
 

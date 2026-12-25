@@ -47,6 +47,9 @@ type EdgeReportSteering struct {
 	// At is when the node built this block, on its own clock: the instant the
 	// read times are aged against, so the unread reading never mixes clocks.
 	At time.Time `json:"at,omitzero"`
+	// StartedAt is when the node's steering started, on its own clock: an
+	// address its speaker has not read since is aged from it.
+	StartedAt time.Time `json:"started_at,omitzero"`
 	// Drained is the node-wide drain in force: the operator's node drain, or
 	// new_node while the node's first entry is pending.
 	Drained *EdgeReportSteerDrain `json:"drained,omitempty"`
@@ -110,9 +113,12 @@ type EdgeSteerStatus struct {
 	// Requested is what the node asks its own speaker to do with each address
 	// — never what any router carries: Kapkan reads no routing table.
 	Requested []EdgeSteerRequest `json:"requested,omitempty"`
-	// Unread names the addresses whose verdict the node's speaker had not read
-	// for more than steer_unread_after_seconds when the node built its report,
-	// or had never read since kapkan edge started.
+	// Unread names the addresses the node's speaker had not read for more
+	// than steer_unread_after_seconds when the node built its report, counted
+	// from its last read of the address, or from the start of the node's
+	// steering (started_at) when it had not read it since. A claim that lacks
+	// at or started_at, or whose started_at is after its at, names a
+	// never-read address at once.
 	Unread []string `json:"unread,omitempty"`
 	// Ignored counts the claim's addresses past the 64 a node may steer,
 	// which the brain does not read.

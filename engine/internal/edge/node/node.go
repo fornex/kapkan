@@ -553,6 +553,14 @@ func (n *Node) Run(ctx context.Context) error {
 			}
 		})
 	}
+	// Steering's start: after the startup above (the terminator probe, the
+	// recovery, the cached document's apply), so a slow startup does not use
+	// up the 30 s the brain gives an address its speaker has never read; and
+	// before the reporter and the status listener exist, so every report
+	// carries it and no reader can have read a verdict earlier.
+	if n.steer != nil {
+		n.steer.markStarted(time.Now())
+	}
 	spawn("poller", func(ctx context.Context) error { p.Run(ctx); return nil })
 	spawn("reporter", n.reportLoop)
 	if n.certs != nil {

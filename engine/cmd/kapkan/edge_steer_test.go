@@ -1205,7 +1205,7 @@ func TestEdgeSignalWait(t *testing.T) {
 			args:    drain,
 			want:    exitError,
 			minTime: 2 * time.Second,
-			wantErr: []string{"kapkan edge: no consumer read 192.0.2.10's drain within 2s; it is drain (drained); last read: kapkan-steer-bird at 2026-11-13T08:00:00Z, served announce"},
+			wantErr: []string{"kapkan edge: kapkan-steer-bird did not read 192.0.2.10's new drain within 2s; it is drain (drained); last read: kapkan-steer-bird at 2026-11-13T08:00:00Z, served announce"},
 		},
 		{
 			// Pins the served verdict alone: the since matches, the verdict
@@ -1215,7 +1215,7 @@ func TestEdgeSignalWait(t *testing.T) {
 			args:    drain,
 			want:    exitError,
 			minTime: 2 * time.Second,
-			wantErr: []string{"no consumer read 192.0.2.10's drain within 2s; it is drain (drained); last read: kapkan-steer-bird at 2026-11-13T08:00:01Z, served announce"},
+			wantErr: []string{"kapkan-steer-bird did not read 192.0.2.10's new drain within 2s; it is drain (drained); last read: kapkan-steer-bird at 2026-11-13T08:00:01Z, served announce"},
 		},
 		{
 			name:    "a drain read in an earlier episode",
@@ -1223,7 +1223,7 @@ func TestEdgeSignalWait(t *testing.T) {
 			args:    drain,
 			want:    exitError,
 			minTime: 2 * time.Second,
-			wantErr: []string{"no consumer read 192.0.2.10's drain within 2s"},
+			wantErr: []string{"kapkan edge: kapkan-steer-bird did not read 192.0.2.10's new drain within 2s; it is drain (drained); last read: kapkan-steer-bird at 2026-11-13T08:00:01Z, served drain\n"},
 		},
 		{
 			name: "unnamed readers are ignored",
@@ -1241,7 +1241,7 @@ func TestEdgeSignalWait(t *testing.T) {
 			args:    append(append([]string(nil), drain...), "-consumer", "bird"),
 			want:    exitError,
 			minTime: 2 * time.Second,
-			wantErr: []string{"last read: never; ignored other readers: nagios at 2026-11-13T08:00:01Z"},
+			wantErr: []string{"kapkan edge: bird did not read 192.0.2.10's new drain within 2s; it is drain (drained); last read: never; ignored other readers: nagios at 2026-11-13T08:00:01Z"},
 		},
 		{
 			name: "-consumer's own read",
@@ -1264,7 +1264,7 @@ func TestEdgeSignalWait(t *testing.T) {
 			minTime: 2 * time.Second,
 			wantErr: []string{
 				"kapkan edge: 192.0.2.10: drain read by kapkan-steer-bird at",
-				"kapkan edge: 192.0.2.11: drain read only by a consumer in dry mode (kapkan-steer-bird at 2026-11-13T08:00:01Z): it logs what it would do and changes nothing",
+				"kapkan edge: 192.0.2.11: drain read by kapkan-steer-bird in dry mode only, last at 2026-11-13T08:00:01Z: it logs what it would do and changes nothing",
 			},
 		},
 		{
@@ -1418,7 +1418,7 @@ func TestEdgeSignalWait(t *testing.T) {
 		code, _, stderr := runEdgeCLIOut(t, append([]string{"-config", steerYAML(t, d.addr(), state)}, undrain...)...)
 		elapsed := time.Since(start)
 		want := "it is withdraw (refused), rejoin at " + steerTime(rejoin) + "; last read: kapkan-steer-bird at 2026-11-13T08:00:01Z, served withdraw"
-		if code != exitError || !strings.Contains(stderr, "no consumer read 192.0.2.10's announce within") || !strings.Contains(stderr, want) {
+		if code != exitError || !strings.Contains(stderr, "kapkan-steer-bird did not read 192.0.2.10's new announce within") || !strings.Contains(stderr, want) {
 			t.Fatalf("code=%d stderr:\n%s\nwant 1 with %q", code, stderr, want)
 		}
 		if !strings.Contains(stderr, "plus the hold-down until "+steerTime(rejoin)) {
@@ -1483,7 +1483,7 @@ func TestEdgeSignalWait(t *testing.T) {
 		start := time.Now()
 		code, _, stderr := runEdgeCLIOut(t, append([]string{"-config", steerYAML(t, d.addr(), state)}, undrain...)...)
 		elapsed := time.Since(start)
-		if code != exitError || strings.Contains(stderr, "plus the hold-down") || !strings.Contains(stderr, "no consumer read 192.0.2.10's announce within 8s") {
+		if code != exitError || strings.Contains(stderr, "plus the hold-down") || !strings.Contains(stderr, "kapkan-steer-bird did not read 192.0.2.10's new announce within 8s") {
 			t.Fatalf("code=%d stderr:\n%s\nwant 1 at the 8 s bound", code, stderr)
 		}
 		if elapsed < 8*time.Second || elapsed > 9500*time.Millisecond {
@@ -1513,24 +1513,24 @@ func TestEdgeSignalWait(t *testing.T) {
 		wantErr      []string
 	}{
 		{name: "the key unset: a monitor's live read beside a speaker that last read an hour before", readers: []node.SteerReader{monitor, stale}, want: exitError, minTime: 2 * time.Second, wantErr: []string{
-			"kapkan edge: no consumer read 192.0.2.10's drain within 2s; it is drain (drained); last read: kapkan-steer-bird at 2026-11-13T07:00:00Z, served announce; ignored other readers: nagios at 2026-11-13T08:00:01Z\n",
+			"kapkan edge: kapkan-steer-bird did not read 192.0.2.10's new drain within 2s; it is drain (drained); last read: kapkan-steer-bird at 2026-11-13T07:00:00Z, served announce; ignored other readers: nagios at 2026-11-13T08:00:01Z\n",
 		}},
 		{name: "the same, the default written out", yamlConsumer: speaker, readers: []node.SteerReader{monitor, stale}, want: exitError, minTime: 2 * time.Second, wantErr: []string{
 			"last read: kapkan-steer-bird at 2026-11-13T07:00:00Z, served announce; ignored other readers: nagios at 2026-11-13T08:00:01Z\n",
 		}},
 		{name: "the key unset: the speaker reading dry beside a monitor's live read", readers: []node.SteerReader{monitor, steerReader(speaker, true, S.Add(2*time.Second), steer.StateDrain, S)}, want: exitNotEnforcing, wantErr: []string{
-			"kapkan edge: 192.0.2.10: drain read only by a consumer in dry mode (kapkan-steer-bird at 2026-11-13T08:00:02Z): it logs what it would do and changes nothing",
+			"kapkan edge: 192.0.2.10: drain read by kapkan-steer-bird in dry mode only, last at 2026-11-13T08:00:02Z: it logs what it would do and changes nothing",
 		}},
 		{name: "the key unset: only a -steer run read it", readers: []node.SteerReader{steerReader(node.SteerConsumerCLI, false, S.Add(time.Second), steer.StateDrain, S)}, want: exitError, minTime: 2 * time.Second, wantErr: []string{
 			"last read: never; ignored other readers: kapkan-edge-steer at 2026-11-13T08:00:01Z" + fmt.Sprintf(nameHint, "kapkan-steer-bird") + "\n",
 		}},
 		{name: "-consumer naming the monitor", consumer: "nagios", readers: []node.SteerReader{monitor, dryBird}, want: exitOK, wantErr: []string{"192.0.2.10: drain read by nagios at 2026-11-13T08:00:01Z"}},
-		{name: "-consumer naming the dry reader", consumer: "bird", readers: []node.SteerReader{monitor, dryBird}, want: exitNotEnforcing, wantErr: []string{"192.0.2.10: drain read only by a consumer in dry mode (bird at 2026-11-13T08:00:02Z)"}},
+		{name: "-consumer naming the dry reader", consumer: "bird", readers: []node.SteerReader{monitor, dryBird}, want: exitNotEnforcing, wantErr: []string{"192.0.2.10: drain read by bird in dry mode only, last at 2026-11-13T08:00:02Z: it logs what it would do and changes nothing"}},
 		{name: "steering.consumer naming the monitor", yamlConsumer: "nagios", readers: []node.SteerReader{monitor, dryBird}, want: exitOK, wantErr: []string{"192.0.2.10: drain read by nagios at 2026-11-13T08:00:01Z"}},
-		{name: "steering.consumer naming the dry reader", yamlConsumer: "bird", readers: []node.SteerReader{monitor, dryBird}, want: exitNotEnforcing, wantErr: []string{"192.0.2.10: drain read only by a consumer in dry mode (bird at 2026-11-13T08:00:02Z)"}},
+		{name: "steering.consumer naming the dry reader", yamlConsumer: "bird", readers: []node.SteerReader{monitor, dryBird}, want: exitNotEnforcing, wantErr: []string{"192.0.2.10: drain read by bird in dry mode only, last at 2026-11-13T08:00:02Z: it logs what it would do and changes nothing"}},
 		{name: "-consumer over steering.consumer", consumer: "nagios", yamlConsumer: "bird", readers: []node.SteerReader{monitor, dryBird}, want: exitOK, wantErr: []string{"192.0.2.10: drain read by nagios at 2026-11-13T08:00:01Z"}},
 		{name: "steering.consumer naming a speaker that never read", yamlConsumer: "mybird", readers: []node.SteerReader{monitor, dryBird}, want: exitError, minTime: 2 * time.Second, wantErr: []string{
-			"no consumer read 192.0.2.10's drain",
+			"kapkan edge: mybird did not read 192.0.2.10's new drain within 2s; it is drain (drained); last read: never;",
 			"last read: never; ignored other readers: nagios at 2026-11-13T08:00:01Z, bird at 2026-11-13T08:00:02Z" + fmt.Sprintf(nameHint, "mybird") + "\n",
 		}},
 	} {
@@ -1594,7 +1594,7 @@ func TestEdgeSignalWaitDryGrace(t *testing.T) {
 	start := time.Now()
 	code, _, stderr := runEdgeCLIOut(t, "-config", steerYAML(t, d.addr(), state), "-s", "drain", "-vip", "192.0.2.10", "-wait")
 	elapsed := time.Since(start)
-	if code != exitNotEnforcing || !strings.Contains(stderr, "192.0.2.10: drain read only by a consumer in dry mode (kapkan-steer-bird at 2026-11-13T08:00:01Z)") {
+	if code != exitNotEnforcing || !strings.Contains(stderr, "192.0.2.10: drain read by kapkan-steer-bird in dry mode only, last at 2026-11-13T08:00:01Z") {
 		t.Fatalf("code=%d stderr:\n%s", code, stderr)
 	}
 	if elapsed < 3*time.Second || elapsed > 5*time.Second {

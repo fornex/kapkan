@@ -33,11 +33,13 @@
 # in STEER_MAP. A refusal while a listener is listed (a firewall's REJECT),
 # or a table that cannot be read, holds.
 #
-# kapkan edge records who read a verdict, and `kapkan edge -s drain -wait
-# -consumer kapkan-steer-bird` counts those reads. So an address is read as
-# kapkan-steer-bird only once kapkan edge has named it as STEER_MAP writes
-# it, and anonymously before. A period whose look does not find root reads
-# nothing, so no read is ever named and then held for who listens there.
+# kapkan edge records who read a verdict: the node's report to the brain,
+# and `kapkan edge -s drain -wait`, count the reads made as
+# kapkan-steer-bird while edge.yaml's steering.consumer is unset or names
+# kapkan-steer-bird. So an address is read as kapkan-steer-bird only once
+# kapkan edge has named it as STEER_MAP writes it, and anonymously before.
+# A period whose look does not find root reads nothing, so no read is ever
+# named and then held for who listens there.
 #
 # Watch first: unless DRY=0 it runs no birdc at all and logs would_announce
 # and would_withdraw instead. Configuration: /etc/kapkan/steer.env (see

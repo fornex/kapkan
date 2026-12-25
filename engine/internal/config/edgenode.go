@@ -127,10 +127,12 @@ type EdgeSteering struct {
 	// under (?consumer=, or `kapkan edge -steer -consumer`). The self-report
 	// counts that reader's reads alone, and `kapkan edge -s drain|undrain
 	// -wait` waits for its read unless -consumer names another, so a monitor
-	// reading the verdict never passes for the speaker. Empty:
-	// kapkan-steer-bird, the shipped bird2 consumer. A speaker driven through
-	// `kapkan edge -steer` sets it to the name it passes with -consumer, or to
-	// kapkan-edge-steer without one; until it does, -wait fails at its bound.
+	// reading the verdict under another name never passes for the speaker.
+	// Empty: kapkan-steer-bird, the shipped bird2 consumer. A speaker driven
+	// through `kapkan edge -steer` sets it to the name it passes with
+	// -consumer, or to kapkan-edge-steer without one, the name every -steer
+	// run without -consumer reads under, a check by hand included; until it
+	// does, -wait fails at its bound.
 	Consumer string `yaml:"consumer"`
 	// VIPs are the addresses — never prefixes — the operator's speaker
 	// announces from this node; empty means one verdict for the node itself.

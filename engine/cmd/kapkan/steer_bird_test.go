@@ -1990,9 +1990,8 @@ func TestSteerBirdLooks(t *testing.T) {
 			// STATUS_LISTEN names 127.0.0.1, and kapkan edge now listens on a
 			// wildcard (edge.yaml's status_listen became 0.0.0.0:9102), which
 			// tcp6 lists as ::. A drain then is not read at all, so
-			// `kapkan edge -s drain -wait -consumer kapkan-steer-bird` cannot
-			// count it: the round holds as owner=other_address and runs no
-			// birdc.
+			// `kapkan edge -s drain -wait` cannot count it: the round holds as
+			// owner=other_address and runs no birdc.
 			r := newSteerBirdRig(t, shell, map[string]string{"DRY": "0", "STEER_MAP": a1 + "=vip1"}, map[string]string{"vip1": "down"})
 			r.answer(a1, announce(a1))
 			start(t, r, a1+"=vip1")

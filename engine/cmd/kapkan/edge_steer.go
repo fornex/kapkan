@@ -1088,10 +1088,11 @@ func steerQualifies(r node.SteerReader, consumer string, awaited steer.State, cu
 	return r.Consumer == consumer && cur.Verdict == awaited && !cur.Since.IsZero() && r.Verdict == awaited && r.Since.Equal(cur.Since)
 }
 
-// observe folds one answered poll into the target. Only the speaker's reads
-// count: a monitor's live read, or a -steer run's, never passes for a
-// speaker that has not read, which would let `drain -wait && systemctl stop
-// nginx` go on while the speaker still announces.
+// observe folds one answered poll into the target. Only reads under the
+// speaker's name count: another name's live read, a monitor's or a -steer
+// run's, never passes for a speaker that has not read, which would let
+// `drain -wait && systemctl stop nginx` go on while the speaker still
+// announces.
 func (t *steerWaitTarget) observe(awaited steer.State, consumer string, now time.Time) {
 	if t.live != nil {
 		return
@@ -1249,7 +1250,7 @@ func steerWaitOutcome(targets []*steerWaitTarget, awaited steer.State, consumer 
 		case t.live != nil:
 			w.printf("kapkan edge: %s: %s read by %s at %s\n", t.key, awaited, t.live.Consumer, steerTime(t.live.At))
 		case t.dry != nil:
-			w.printf("kapkan edge: %s: %s read only by a consumer in dry mode (%s at %s): it logs what it would do and changes nothing\n", t.key, awaited, t.dry.Consumer, steerTime(t.dry.At))
+			w.printf("kapkan edge: %s: %s read by %s in dry mode only, last at %s: it logs what it would do and changes nothing\n", t.key, awaited, t.dry.Consumer, steerTime(t.dry.At))
 			if code == exitOK {
 				code = exitNotEnforcing
 			}
@@ -1259,8 +1260,8 @@ func steerWaitOutcome(targets []*steerWaitTarget, awaited steer.State, consumer 
 			if !t.last.RejoinAt.IsZero() {
 				rejoin = ", rejoin at " + steerTime(t.last.RejoinAt)
 			}
-			w.printf("kapkan edge: no consumer read %s's %s within %ds; it is %s (%s)%s; last read: %s%s\n",
-				t.key, awaited, steerSeconds(bound), t.last.Verdict, t.last.Reason, rejoin, steerLastRead(t.last.Readers, consumer), steerIgnored(t.last.Readers, consumer))
+			w.printf("kapkan edge: %s did not read %s's new %s within %ds; it is %s (%s)%s; last read: %s%s\n",
+				consumer, t.key, awaited, steerSeconds(bound), t.last.Verdict, t.last.Reason, rejoin, steerLastRead(t.last.Readers, consumer), steerIgnored(t.last.Readers, consumer))
 		}
 	}
 	return code

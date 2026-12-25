@@ -179,11 +179,18 @@ func steerClaimStands(e storedEdgeReport, now time.Time) bool {
 }
 
 // edgeSteerStatusOf is the inventory's reading of the claim in a node's
-// stored report, read at now: nil without a claim. Unread ages each read
-// against the claim's own at, both on the node's clock, so a node whose
-// clock is off is judged as fairly as any; the reading's instants are moved
-// onto the brain's clock by the node's offset when the brain received the
-// report (zero when the claim has no at to measure it by).
+// stored report, read at now: nil without a claim. Unread ages each address
+// from the speaker's last read of it, or, never read, from the start of the
+// node's steering (started_at), against the claim's own at: all on the
+// node's clock, so a node whose clock is off is judged as fairly as any. The
+// node's readers are empty after every start, and a speaker's first read
+// under its name may come a period or two later: counted from the start, a
+// healthy node is not named unread in its first reports. A claim without at
+// or started_at, or whose started_at is after its at (the node's clock
+// stepped back since the start), names a never-read address at once. The
+// reading's instants
+// are moved onto the brain's clock by the node's offset when the brain
+// received the report (zero when the claim has no at to measure it by).
 func edgeSteerStatusOf(e storedEdgeReport, now time.Time) *EdgeSteerStatus {
 	rs, at := e.report.Steering, e.at
 	if rs == nil {
@@ -207,7 +214,11 @@ func edgeSteerStatusOf(e storedEdgeReport, now time.Time) *EdgeSteerStatus {
 			Address: v.Address, Verdict: v.Verdict, Reason: v.Reason,
 			Since: onBrain(v.Since), ConsumedAt: onBrain(v.ConsumedAt),
 		})
-		if v.ConsumedAt.IsZero() || rs.At.Sub(v.ConsumedAt) > edgeSteerUnreadAfter {
+		last := v.ConsumedAt
+		if last.IsZero() && !rs.At.IsZero() && !rs.StartedAt.After(rs.At) {
+			last = rs.StartedAt
+		}
+		if last.IsZero() || rs.At.Sub(last) > edgeSteerUnreadAfter {
 			st.Unread = append(st.Unread, v.Address)
 		}
 	}

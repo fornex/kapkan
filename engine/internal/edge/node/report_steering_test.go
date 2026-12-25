@@ -7,6 +7,7 @@ package node
 // steering tests do (steering_test.go).
 
 import (
+	"context"
 	"encoding/json"
 	"fmt"
 	"net/http"
@@ -14,29 +15,32 @@ import (
 	"reflect"
 	"slices"
 	"strings"
+	"sync/atomic"
 	"testing"
 	"time"
 
 	"github.com/kapkan-io/kapkan/internal/api"
 	"github.com/kapkan-io/kapkan/internal/config"
+	"github.com/kapkan-io/kapkan/internal/edge/apply"
 	"github.com/kapkan-io/kapkan/internal/edge/steer"
 )
 
 // steerReportAt is the instant the hand-built statuses are read around.
 var steerReportAt = time.Date(2026, 12, 22, 10, 0, 30, 0, time.UTC)
 
-// steerReportStatus is a SteeringStatus with every field set. Beside what the
-// report copies it carries all the report must leave on /healthz: the
-// interval, the tick, the first entry, the any-reader ConsumedAt and Consumer
-// (a monitor's read, the newest of all), and per target the warning, the
-// evaluation time, the inputs, the hold-down's end and the readers that are
-// not the speaker — a monitor's (newest), an unnamed one's (newer than the
-// speaker's) and a -steer run's.
+// steerReportStatus is a SteeringStatus with every field set, its start in a
+// zone other than UTC. Beside what the report copies it carries all the
+// report must leave on /healthz: the interval, the tick, the first entry, the
+// any-reader ConsumedAt and Consumer (a monitor's read, the newest of all),
+// and per target the warning, the evaluation time, the inputs, the
+// hold-down's end and the readers that are not the speaker — a monitor's
+// (newest), an unnamed one's (newer than the speaker's) and a -steer run's.
 func steerReportStatus() SteeringStatus {
 	t := steerReportAt
 	monitor := SteerReader{Consumer: "monitor", At: t, Verdict: steer.StateWithdraw, Since: t.Add(-time.Minute)}
 	return SteeringStatus{
 		Enabled: true, IntervalSeconds: 1, At: t.Add(-200 * time.Millisecond),
+		StartedAt:  t.Add(-time.Hour).In(time.FixedZone("UTC+3", 3*60*60)),
 		Drained:    &SteerDrain{Reason: "maint", Since: t},
 		FirstEntry: &SteerFirstEntry{Pending: steer.TriNo, Zones: 3, Ready: 3},
 		ConsumedAt: t, Consumer: &monitor,
@@ -86,9 +90,10 @@ func TestSteerReportNamedSubset(t *testing.T) {
 	now := time.Date(2026, 12, 22, 13, 0, 31, 5, time.FixedZone("UTC+3", 3*60*60))
 	got := steerReportOf(steerReportStatus(), SteerSpeaker(""), now)
 	want := &api.EdgeReportSteering{
-		Enabled: true,
-		At:      now.UTC(),
-		Drained: &api.EdgeReportSteerDrain{Reason: "maint", Since: at},
+		Enabled:   true,
+		At:        now.UTC(),
+		StartedAt: at.Add(-time.Hour),
+		Drained:   &api.EdgeReportSteerDrain{Reason: "maint", Since: at},
 		VIPs: []api.EdgeReportSteerVIP{
 			{
 				Address: "192.0.2.10", Verdict: "withdraw", Reason: "refused",
@@ -107,8 +112,8 @@ func TestSteerReportNamedSubset(t *testing.T) {
 	if !reflect.DeepEqual(got, want) {
 		t.Fatalf("the report's steering block:\n got %s\nwant %s", steerJSON(got), steerJSON(want))
 	}
-	if got.At.Location() != time.UTC {
-		t.Fatalf("at is in %v, want UTC", got.At.Location())
+	if got.At.Location() != time.UTC || got.StartedAt.Location() != time.UTC {
+		t.Fatalf("at is in %v and started_at in %v, want UTC", got.At.Location(), got.StartedAt.Location())
 	}
 }
 
@@ -220,7 +225,7 @@ func TestSteerReportFieldMap(t *testing.T) {
 		}
 	}
 	split(reflect.TypeOf(SteeringStatus{}),
-		[]string{"Enabled", "Drained", "Targets"},
+		[]string{"Enabled", "StartedAt", "Drained", "Targets"},
 		[]string{"IntervalSeconds", "At", "FirstEntry", "ConsumedAt", "Consumer"})
 	split(reflect.TypeOf(SteerAnswer{}),
 		[]string{"Target", "Verdict", "Reason", "Since", "RejoinAt", "HoldDown", "Readers"},
@@ -240,7 +245,7 @@ func TestSteerReportFieldMap(t *testing.T) {
 			t.Errorf("api.%s's json keys are %v, want %v: %s", rt.Name(), got, want, classify)
 		}
 	}
-	keys(reflect.TypeOf(api.EdgeReportSteering{}), "enabled", "at", "drained", "vips", "consumed_at", "consumer")
+	keys(reflect.TypeOf(api.EdgeReportSteering{}), "enabled", "at", "started_at", "drained", "vips", "consumed_at", "consumer")
 	keys(reflect.TypeOf(api.EdgeReportSteerVIP{}), "address", "verdict", "reason", "since", "rejoin_at", "flaps", "consumed_at")
 }
 
@@ -252,8 +257,9 @@ func TestSteerReportFieldMap(t *testing.T) {
 func steerWorstStatus(speaker string) SteeringStatus {
 	at := time.Date(2026, 12, 22, 10, 0, 0, 123456789, time.UTC)
 	st := SteeringStatus{
-		Enabled: true,
-		Drained: &SteerDrain{Reason: steerText(strings.Repeat("<", 300), steerReasonMax), Since: at},
+		Enabled:   true,
+		StartedAt: at,
+		Drained:   &SteerDrain{Reason: steerText(strings.Repeat("<", 300), steerReasonMax), Since: at},
 	}
 	for i := range steerMaxTargets {
 		st.Targets = append(st.Targets, SteerAnswer{
@@ -344,10 +350,23 @@ func TestSteerReportBounded(t *testing.T) {
 // TestSteerReportReachesBrain runs a node: its reports carry the verdict
 // /steer serves and the speaker's read of it — the shipped consumer's name by
 // default — and neither an unnamed reader's read, nor a monitor's, nor a
-// -steer run's moves what they say was read.
+// -steer run's moves what they say was read. Every report, the first
+// included, carries the start of steering /healthz shows, recorded in UTC
+// after the node's startup.
 func TestSteerReportReachesBrain(t *testing.T) {
 	t.Parallel()
-	r := steerNode(t, nil)
+	// A slow terminator probe: startup work Run does before steering starts.
+	var probed atomic.Pointer[time.Time]
+	r := steerNode(t, func(o *Options, _ *steerRig) {
+		probe := o.Prober
+		o.Prober = func(ctx context.Context, binary string) (apply.Terminator, error) {
+			time.Sleep(300 * time.Millisecond)
+			term, err := probe(ctx, binary)
+			now := time.Now()
+			probed.Store(&now)
+			return term, err
+		}
+	})
 	q := "?vip=" + steerVIP
 	r.announced(q)
 
@@ -407,6 +426,32 @@ func TestSteerReportReachesBrain(t *testing.T) {
 	if s.Consumer == nil || *s.Consumer != (api.EdgeReportSteerConsumer{Name: "kapkan-steer-bird", Dry: true}) ||
 		!s.ConsumedAt.Equal(read) || len(s.VIPs) != 1 || !s.VIPs[0].ConsumedAt.Equal(read) {
 		t.Fatalf("another reader's read moved the speaker's (read at %v): %s", read, steerJSON(s))
+	}
+
+	// The start of steering, which the brain ages a never-read address from:
+	// recorded once, in UTC, after the node's startup (the slow probe here)
+	// and before the first report, so /healthz shows it and every report
+	// carries that one, never after the report's own at. Recorded any
+	// earlier, a slow startup would use up the 30 s the brain gives an
+	// address its speaker has never read.
+	start := r.status().StartedAt
+	probedAt := probed.Load()
+	if probedAt == nil {
+		t.Fatal("the terminator probe never ran")
+	}
+	if start.IsZero() || start.Before(*probedAt) {
+		t.Fatalf("/healthz's started_at is %v, before the startup's probe returned at %v", start, probedAt.UTC())
+	}
+	if st := r.n.SteeringStatus(); !st.StartedAt.Equal(start) || st.StartedAt.Location() != time.UTC {
+		t.Fatalf("SteeringStatus's started_at is %v; want %v, in UTC", st.StartedAt, start.UTC())
+	}
+	r.brain.mu.Lock()
+	reports := slices.Clone(r.brain.reports)
+	r.brain.mu.Unlock()
+	for i, rep := range reports {
+		if s := rep.Steering; s == nil || !s.StartedAt.Equal(start) || s.At.Before(start) {
+			t.Fatalf("report %d of %d carries steering %s; want started_at %v, no later than its at", i+1, len(reports), steerJSON(s), start)
+		}
 	}
 }
 

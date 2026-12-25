@@ -199,9 +199,10 @@ func steerTimeline(s *Server, cfg *config.Config, t0 time.Time, until time.Durat
 func TestEdgeReportSteeringWire(t *testing.T) {
 	t0 := time.Date(2026, 12, 22, 10, 0, 0, 0, time.UTC)
 	full := EdgeReportSteering{
-		Enabled: true,
-		At:      t0.Add(30 * time.Second),
-		Drained: &EdgeReportSteerDrain{Reason: "maintenance", Since: t0},
+		Enabled:   true,
+		At:        t0.Add(30 * time.Second),
+		StartedAt: t0.Add(-time.Hour),
+		Drained:   &EdgeReportSteerDrain{Reason: "maintenance", Since: t0},
 		VIPs: []EdgeReportSteerVIP{{
 			Address: steerTestVIP, Verdict: EdgeSteerWithdraw, Reason: "refused",
 			Since: t0, RejoinAt: t0.Add(10 * time.Second), Flaps: 2, ConsumedAt: t0.Add(30 * time.Second),
@@ -209,7 +210,8 @@ func TestEdgeReportSteeringWire(t *testing.T) {
 		ConsumedAt: t0.Add(30 * time.Second),
 		Consumer:   &EdgeReportSteerConsumer{Name: "kapkan-steer-bird", Dry: true},
 	}
-	const want = `{"enabled":true,"at":"2026-12-22T10:00:30Z","drained":{"reason":"maintenance","since":"2026-12-22T10:00:00Z"},` +
+	const want = `{"enabled":true,"at":"2026-12-22T10:00:30Z","started_at":"2026-12-22T09:00:00Z",` +
+		`"drained":{"reason":"maintenance","since":"2026-12-22T10:00:00Z"},` +
 		`"vips":[{"address":"192.0.2.10","verdict":"withdraw","reason":"refused","since":"2026-12-22T10:00:00Z",` +
 		`"rejoin_at":"2026-12-22T10:00:10Z","flaps":2,"consumed_at":"2026-12-22T10:00:30Z"}],` +
 		`"consumed_at":"2026-12-22T10:00:30Z","consumer":{"name":"kapkan-steer-bird","dry":true}}`
@@ -279,7 +281,7 @@ func TestEdgeReportSteeringOldBrain(t *testing.T) {
 	// drain and the consumer, beside the block — and a verdict and a reason
 	// this brain has no name for, which it stores as sent.
 	s, h, _, _, _ := steerFixture(t, "e1")
-	newer := `{"version":"1.12.0","steering":{"enabled":true,"at":"2026-12-22T10:00:30Z","future":1,` +
+	newer := `{"version":"1.12.0","steering":{"enabled":true,"at":"2026-12-22T10:00:30Z","started_at":"2026-12-22T09:00:00Z","future":1,` +
 		`"drained":{"reason":"maintenance","since":"2026-12-22T10:00:00Z","future":1},` +
 		`"vips":[{"address":"192.0.2.10","verdict":"withdraw","reason":"refused","since":"2026-12-22T10:00:00Z","future":1},` +
 		`{"address":"192.0.2.11","verdict":"reroute","reason":"elsewhere"}],` +
@@ -289,7 +291,8 @@ func TestEdgeReportSteeringOldBrain(t *testing.T) {
 	}
 	t0 := time.Date(2026, 12, 22, 10, 0, 0, 0, time.UTC)
 	want := &EdgeReportSteering{
-		Enabled: true, At: t0.Add(30 * time.Second), Drained: &EdgeReportSteerDrain{Reason: "maintenance", Since: t0},
+		Enabled: true, At: t0.Add(30 * time.Second), StartedAt: t0.Add(-time.Hour),
+		Drained: &EdgeReportSteerDrain{Reason: "maintenance", Since: t0},
 		VIPs: []EdgeReportSteerVIP{
 			{Address: steerTestVIP, Verdict: EdgeSteerWithdraw, Reason: "refused", Since: t0},
 			{Address: "192.0.2.11", Verdict: "reroute", Reason: "elsewhere"},
@@ -350,7 +353,8 @@ func TestEdgeReportWithoutSteering(t *testing.T) {
 // years off the brain's is judged as fairly as any — and the reading's
 // instants are moved onto the brain's clock, so the console ages them as it
 // ages reported_at. Then the reading itself: a consumer without a read time,
-// a claim without at, a claim past 64 addresses, and when a claim is stale.
+// a claim without at, a never-read address aged from the start of the
+// node's steering, a claim past 64 addresses, and when a claim is stale.
 func TestEdgeSteerInventory(t *testing.T) {
 	_, h, _, _, _ := steerFixture(t, "e1", "e2")
 	at := time.Date(2020, 1, 1, 0, 0, 0, 0, time.UTC) // years off the brain's clock
@@ -418,8 +422,10 @@ func TestEdgeSteerInventory(t *testing.T) {
 	if !st.Requested[3].ConsumedAt.IsZero() || !st.Requested[3].Since.IsZero() {
 		t.Errorf("d was never read and has no since: %+v", st.Requested[3])
 	}
+	// d was never read, and the claim does not say when the node's steering
+	// started: it is named at once.
 	if !slices.Equal(st.Unread, []string{c, d}) {
-		t.Errorf("unread = %v, want [%s %s]: read 31 s before the claim, and never", st.Unread, c, d)
+		t.Errorf("unread = %v, want [%s %s]: read 31 s before the claim, and never, with no started_at", st.Unread, c, d)
 	}
 	if st.Consumer == nil || *st.Consumer != (EdgeReportSteerConsumer{Name: "kapkan-steer-bird", Dry: true}) {
 		t.Errorf("consumer = %+v, want the claim's", st.Consumer)
@@ -475,6 +481,39 @@ func TestEdgeSteerInventory(t *testing.T) {
 	}
 	if !slices.Equal(got.Unread, []string{"192.0.2.11"}) {
 		t.Errorf("a claim without at: unread = %v, want [192.0.2.11] (by presence alone)", got.Unread)
+	}
+	// A never-read address is aged from the start of the node's steering: the
+	// node's readers are empty after every start, and the speaker's first
+	// read under its name may come a period or two later. 30 s after the
+	// start it is not unread yet, and past 30 s it is; a claim without
+	// started_at, or without at, names it at once.
+	fresh := EdgeReportSteerVIP{Address: steerTestVIP, Verdict: EdgeSteerAnnounce, Reason: "ok", Since: nodeAt.Add(-5 * time.Second), ConsumedAt: nodeAt.Add(-time.Second)}
+	never := EdgeReportSteerVIP{Address: "192.0.2.11", Verdict: EdgeSteerAnnounce, Reason: "ok", Since: nodeAt.Add(-5 * time.Second)}
+	for _, c := range []struct {
+		name          string
+		at, startedAt time.Time
+		want          []string
+	}{
+		{"10 s after the start", nodeAt, nodeAt.Add(-10 * time.Second), nil},
+		{"30 s after the start", nodeAt, nodeAt.Add(-30 * time.Second), nil},
+		{"31 s after the start", nodeAt, nodeAt.Add(-31 * time.Second), []string{"192.0.2.11"}},
+		{"an hour after the start", nodeAt, nodeAt.Add(-time.Hour), []string{"192.0.2.11"}},
+		{"a claim without started_at", nodeAt, time.Time{}, []string{"192.0.2.11"}},
+		{"a claim without at", time.Time{}, nodeAt.Add(-10 * time.Second), []string{"192.0.2.11"}},
+		{"a start after the claim's at (the node's clock stepped back)", nodeAt, nodeAt.Add(time.Minute), []string{"192.0.2.11"}},
+	} {
+		got := edgeSteerStatusOf(stored(&EdgeReportSteering{Enabled: true, At: c.at, StartedAt: c.startedAt,
+			VIPs: []EdgeReportSteerVIP{fresh, never}}, 10, 10*time.Second), recv)
+		if !slices.Equal(got.Unread, c.want) {
+			t.Errorf("%s: unread = %v, want %v", c.name, got.Unread, c.want)
+		}
+	}
+	// Judged when the node built its report, not when the inventory is read:
+	// a claim 10 s after the start, read 25 s after the brain received it.
+	got = edgeSteerStatusOf(stored(&EdgeReportSteering{Enabled: true, At: nodeAt, StartedAt: nodeAt.Add(-10 * time.Second),
+		VIPs: []EdgeReportSteerVIP{fresh, never}}, 10, 10*time.Second), recv.Add(25*time.Second))
+	if len(got.Unread) != 0 {
+		t.Errorf("read 25 s after the brain received a claim 10 s after the start: unread = %v, want none", got.Unread)
 	}
 	// Past the 64 addresses a node may steer: the first 64 are read, the rest
 	// counted.

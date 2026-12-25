@@ -2,7 +2,8 @@ package node
 
 // The self-report's steering block (E7.4): this node's testimony as the
 // brain's inventory shows it — what it asks its own speaker to do with each
-// steered address, and when that speaker last read it. A named subset of
+// steered address, when that speaker last read it, and since when the node
+// steers, which the brain ages a never-read address from. A named subset of
 // SteeringStatus, field by field: nothing is copied by embedding or by
 // reflection, so a field added to the status object reaches the brain only
 // by a line here (TestSteerReportFieldMap pins the split). The reads counted
@@ -45,7 +46,7 @@ func steerReportOf(st SteeringStatus, speaker string, now time.Time) *api.EdgeRe
 	if !st.Enabled {
 		return &api.EdgeReportSteering{}
 	}
-	out := &api.EdgeReportSteering{Enabled: true, At: now.UTC()}
+	out := &api.EdgeReportSteering{Enabled: true, At: now.UTC(), StartedAt: st.StartedAt.UTC()}
 	if d := st.Drained; d != nil {
 		out.Drained = &api.EdgeReportSteerDrain{Reason: d.Reason, Since: d.Since}
 	}

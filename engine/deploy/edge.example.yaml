@@ -129,7 +129,9 @@ steering:
   # read unless -consumer names another. Empty: the shipped bird2 consumer
   # (kapkan-steer-bird). A speaker driven through `kapkan edge -steer` names
   # itself here: the name it passes with -consumer, or kapkan-edge-steer
-  # without one; until it does, -wait fails at its bound. A monitor reads
+  # without one; until it does, -wait fails at its bound. Every -steer run
+  # without -consumer, a check by hand included, reads as kapkan-edge-steer
+  # too, so give the speaker a -consumer name of its own. A monitor reads
   # under any other name: neither the report nor -wait counts its reads.
   # consumer: kapkan-steer-bird
   # The addresses (never prefixes) your speaker announces from this node;

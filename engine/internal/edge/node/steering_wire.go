@@ -126,21 +126,26 @@ type SteerReader struct {
 // and every string too, yet the whole object is /healthz's, never a
 // report's: at those bounds, every target with its inputs and readers, it is
 // several times the 64 KiB the brain accepts in a report. The self-report
-// (report_steering.go) copies a named subset of it — enabled, drained, and
-// per target its address, verdict, reason, since, rejoin_at and hold-down
-// level — and counts only the reads of the speaker's name
+// (report_steering.go) copies a named subset of it — enabled, started_at,
+// drained, and per target its address, verdict, reason, since, rejoin_at
+// and hold-down level — and counts only the reads of the speaker's name
 // (steering.consumer, kapkan-steer-bird when unset), never this object's
 // ConsumedAt and Consumer, which any reader moves. Inputs, the other
 // readers, first_entry, at and interval_seconds stay on /healthz.
 type SteeringStatus struct {
-	Enabled         bool             `json:"enabled"`
-	IntervalSeconds int              `json:"interval_seconds,omitempty"`
-	At              time.Time        `json:"at,omitzero"`           // the last tick
-	Drained         *SteerDrain      `json:"drained,omitempty"`     // node-wide: the operator's node drain, or new_node
-	FirstEntry      *SteerFirstEntry `json:"first_entry,omitempty"` // while not known done
-	Targets         []SteerAnswer    `json:"targets,omitempty"`     // config order, Readers filled
-	ConsumedAt      time.Time        `json:"consumed_at,omitzero"`  // the latest read of any target
-	Consumer        *SteerReader     `json:"consumer,omitempty"`    // who made it
+	Enabled         bool `json:"enabled"`
+	IntervalSeconds int  `json:"interval_seconds,omitempty"`
+	// StartedAt is when Run started steering, before the first report and
+	// before /steer answered anyone: no reader read a verdict earlier, so the
+	// brain ages from it an address the speaker has not read since. Zero
+	// until then.
+	StartedAt  time.Time        `json:"started_at,omitzero"`
+	At         time.Time        `json:"at,omitzero"`           // the last tick
+	Drained    *SteerDrain      `json:"drained,omitempty"`     // node-wide: the operator's node drain, or new_node
+	FirstEntry *SteerFirstEntry `json:"first_entry,omitempty"` // while not known done
+	Targets    []SteerAnswer    `json:"targets,omitempty"`     // config order, Readers filled
+	ConsumedAt time.Time        `json:"consumed_at,omitzero"`  // the latest read of any target
+	Consumer   *SteerReader     `json:"consumer,omitempty"`    // who made it
 }
 
 // SteerFirstEntry is the first entry's progress (steer.FirstEntry), bounded
