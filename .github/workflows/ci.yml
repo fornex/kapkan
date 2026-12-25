@@ -492,3 +492,23 @@ jobs:
             esac
           done
           exit $fail
+
+  # Every shell script a release ships runs as root on an operator's box, and
+  # kapkan-steer-bird must run under any /bin/sh (dash, bash, busybox ash).
+  # The image is pinned, so a newer shellcheck's new checks arrive as a
+  # deliberate bump here, not as a red PR that changed no script.
+  # TestShellcheckCoversShippedScripts keeps the list whole.
+  shellcheck:
+    name: shellcheck
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+      - name: shellcheck the shipped scripts
+        run: >
+          docker run --rm -v "$GITHUB_WORKSPACE:/mnt:ro" -w /mnt
+          koalaman/shellcheck:v0.11.0 --severity=style
+          engine/deploy/kapkan-steer-bird
+          engine/deploy/update.sh
+          engine/deploy/nfpm/postinstall.sh
+          engine/deploy/nfpm/preremove.sh
+          engine/deploy/nfpm/postremove.sh

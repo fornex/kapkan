@@ -74,6 +74,28 @@ security-relevant.
   `kapkan_edge_steer_transitions_total`, `kapkan_edge_steer_probe_total`,
   `kapkan_edge_steer_reads_total`). Off by default; it needs `status_listen` and refuses
   `omit_catch_all`.
+- **edge: a steering consumer for bird2, watch first.** `kapkan-steer-bird`, a POSIX `sh` script, runs
+  under `kapkan-steer-bird.service` and reads `/etc/kapkan/steer.env` (`steer.example.env` annotates
+  it). Every period it reads `GET /steer` for each address in `STEER_MAP` as reader `kapkan-steer-bird`
+  and drives the bird protocol mapped to it: `200` runs `birdc enable`, `503` runs `birdc disable`, and
+  anything else, no answer included, changes nothing. A definite answer is applied again every period,
+  so a restarted or reconfigured bird gets its state back at the next one, and an answer that names
+  another address holds. As `status_listen`'s port is unprivileged, and any local user could bind the
+  address it reads while `kapkan edge` is stopped, every period first looks at the listeners on that
+  port in the kernel's TCP tables, and reads `kapkan edge` only while root listens on that address (or
+  on a wildcard that keeps others off it), as `kapkan-edge.service` runs `kapkan edge`, and no other
+  user listens where the reads go; otherwise nothing is read and every address holds. With a
+  wildcard `STATUS_LISTEN`, read on `127.0.0.1`, another user's `[::]` does not count while root
+  listens on an IPv4 address of the port, or on one mapped into IPv6: beside it the kernel lets that
+  user listen on `[::]` for IPv6 alone, which takes none of the reads. The look reads the listeners
+  alone, which the kernel lists first, so it stays cheap under a flood of connections.
+  When nothing listens on the box's `:443` three periods in a row (the loopback probe refused and the
+  kernel's TCP tables listing no `:443` listener), it disables every mapped protocol whatever
+  `kapkan edge` says. `DRY=1`, the default, runs no `birdc` and logs `would_announce` and
+  `would_withdraw`; `kapkan edge -s drain -wait` returns once it has read the drain, and the
+  disable follows in the same period. bird2 2.0.8 or later. Releases carry the three files in
+  `deploy/`; a package puts the script in `/usr/local/bin` and the other two in
+  `/usr/share/kapkan/`.
 - **edge: the brain witnesses steering and never acts on it.** A node's report now says what it asks its own BGP
   speaker to do with each steered address, when that speaker last read it, and how often the node reports
   (`report_interval_seconds`); the steering block is never cut to fit. `GET /api/v1/edge/nodes` shows it per node

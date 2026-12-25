@@ -1,0 +1,619 @@
+#!/bin/sh
+# kapkan-steer-bird drives bird2 from kapkan edge's steering verdict.
+#
+# Every period it reads kapkan edge's verdict for each address in STEER_MAP
+# (GET /steer on status_listen) and drives the bird protocol mapped to it:
+#
+#   200 announce            birdc enable PROTOCOL
+#   503 withdraw or drain   birdc disable PROTOCOL
+#   anything else           nothing: 425, 404, any other status, an answer
+#                           that is not kapkan edge's for that address, no
+#                           answer at all. It never withdraws because kapkan
+#                           edge cannot be asked.
+#
+# A definite answer is applied again every period, so a restarted or
+# reconfigured bird gets its state back at the next one; a hold never runs
+# birdc. At start it reads bird's state and changes nothing: declare each
+# protocol `disabled`, so a box that boots stays out until its first
+# definite announce. bird's `configure` (systemctl reload bird) puts such a
+# protocol back down as well, and during a hold it stays down.
+#
+# status_listen's port is unprivileged, and while kapkan edge is stopped any
+# local user could bind it and answer. So before it reads anything, every
+# period looks at the listeners on that port in the kernel's TCP tables, and
+# it reads kapkan edge only when the look finds root on the address its reads
+# go to, as kapkan-edge.service runs kapkan edge, and no other user there;
+# otherwise every address holds unasked, and one line says why. The look
+# reads the listeners alone, which the kernel lists first, so it stays cheap
+# on a box with many connections.
+#
+# Its own safety, whatever kapkan edge says: when nothing listens on this
+# box's :443 three periods in a row (the loopback probe refused, and the
+# kernel's TCP tables listing no :443 listener), it disables every protocol
+# in STEER_MAP. A refusal while a listener is listed (a firewall's REJECT),
+# or a table that cannot be read, holds.
+#
+# kapkan edge records who read a verdict, and `kapkan edge -s drain -wait
+# -consumer kapkan-steer-bird` counts those reads. So an address is read as
+# kapkan-steer-bird only once kapkan edge has named it as STEER_MAP writes
+# it, and anonymously before. A period whose look does not find root reads
+# nothing, so no read is ever named and then held for who listens there.
+#
+# Watch first: unless DRY=0 it runs no birdc at all and logs would_announce
+# and would_withdraw instead. Configuration: /etc/kapkan/steer.env (see
+# steer.example.env). Exit 78 is a configuration error.
+set -uf
+# Bytes, whatever the box's locale: every pattern below is ASCII, and a
+# collating locale can make [A-F] match a lowercase letter.
+LC_ALL=C
+export LC_ALL
+
+CONSUMER=kapkan-steer-bird
+NL='
+'
+# The line the kernel prints in /proc/net/tcp and tcp6 for a LISTEN socket
+# (state 0A) on local port 443 (01BB), whatever its address.
+LISTEN443='^ *[0-9]*: [0-9A-F]*:01BB [0-9A-F]*:[0-9A-F]* 0A '
+# The same line for a LISTEN socket on any port.
+LISTENING='^ *[0-9]*: [0-9A-F]*:[0-9A-F]* [0-9A-F]*:[0-9A-F]* 0A '
+
+# log PRIORITY TEXT: one line, prefixed with its syslog priority for journald.
+log() { printf '<%s>%s\n' "$1" "$2"; }
+die() {
+	log 3 "config: $1"
+	exit 78
+}
+# clean TEXT: the last line of text from bird, grep, sed or status_listen,
+# fit for a log field: printable ASCII (no control character, no byte above
+# 0x7E), no double quotes, at most 160 bytes.
+clean() { printf '%s\n' "$1" | sed -n '$s/\\"/"/g;$p' | tr -d '\000-\037\177-\377' | tr '"' "'" | cut -c1-160; }
+# dotted ADDR: whether ADDR is an IPv4 address as kapkan edge writes one:
+# four numbers 0 to 255, none with a leading zero.
+dotted() {
+	quad=$1. octets=0
+	while [ "$octets" -lt 4 ]; do
+		case ${quad%%.*} in [0-9] | [1-9][0-9] | 1[0-9][0-9] | 2[0-4][0-9] | 25[0-5]) ;; *) return 1 ;; esac
+		quad=${quad#*.} octets=$((octets + 1))
+	done
+	[ -z "$quad" ]
+}
+
+# The kernel's TCP tables print an address as %08X of each 32-bit word as the
+# CPU holds it: 127.0.0.1 is 0100007F and ::1 is
+# 00000000000000000000000001000000 on a little-endian CPU, as amd64 and arm64
+# are. /sys/kernel/cpu_byteorder says big on a big-endian one, which holds a
+# word in network order; anything else, or no such file (an old kernel), is
+# little.
+byteorder=little
+{ read -r byteorder </sys/kernel/cpu_byteorder; } 2>/dev/null
+# hexword B1 B2 B3 B4: a 32-bit word of an address, its bytes (0 to 255)
+# given in network order, as the kernel prints it.
+hexword() {
+	if [ "$byteorder" = big ]; then
+		printf '%02X%02X%02X%02X' "$1" "$2" "$3" "$4"
+	else
+		printf '%02X%02X%02X%02X' "$4" "$3" "$2" "$1"
+	fi
+}
+# hex4 ADDR: IPv4 address ADDR, four numbers (dotted), as /proc/net/tcp
+# prints it.
+hex4() {
+	set -- "${1%%.*}" "${1#*.}"
+	set -- "$1" "${2%%.*}" "${2#*.}"
+	set -- "$1" "$2" "${3%%.*}" "${3#*.}"
+	hexword "$1" "$2" "$3" "$4"
+}
+# hex4in6 ADDR: IPv4 address ADDR (dotted) mapped into IPv6, ::ffff:ADDR, as
+# /proc/net/tcp6 prints an IPv6 socket bound to it. Its first three words
+# are those of every mapped address.
+hex4in6() {
+	printf '%s%s%s%s' "$(hexword 0 0 0 0)" "$(hexword 0 0 0 0)" "$(hexword 0 0 255 255)" "$(hex4 "$1")"
+}
+# mapped ADDRESS: whether ADDRESS, an IPv6 address as /proc/net/tcp6 prints
+# it, is an IPv4 address mapped into IPv6: MAPPED, the first three words of
+# every such address, then one more.
+MAPPED=$(hex4in6 0.0.0.0)
+MAPPED=${MAPPED%????????}
+mapped() {
+	case $1 in "$MAPPED"????????) return 0 ;; esac
+	return 1
+}
+# hex6 ADDR: IPv6 address ADDR as /proc/net/tcp6 prints it. It fails unless
+# ADDR is written in hex digits and colons alone: eight groups of one to four
+# digits, or fewer and one :: that stands for at least one group of zeros.
+# A dotted IPv4 tail or a zone fails too. Run it in a command substitution:
+# the variables it sets are its own there.
+hex6() {
+	case $1 in '' | *[!0-9A-Fa-f:]* | *:::* | *::*::*) return 1 ;; esac
+	full=$1
+	case $full in
+	*::*)
+		# Count the groups on each side of ::, then write out the zeros it
+		# stands for: as many as make eight, at least one.
+		head=${full%%::*} tail=${full#*::} groups=1
+		for side in "$head" "$tail"; do
+			left=${side:+$side:}
+			while [ -n "$left" ]; do
+				left=${left#*:} groups=$((groups + 1))
+			done
+		done
+		zeros=0
+		while [ "$groups" -lt 8 ]; do
+			zeros=$zeros:0 groups=$((groups + 1))
+		done
+		full=${head:+$head:}$zeros${tail:+:$tail}
+		;;
+	esac
+	# Exactly eight groups, each a number 0 to 65535, two to a word.
+	set --
+	left=$full:
+	while [ -n "$left" ]; do
+		group=${left%%:*} left=${left#*:}
+		case $group in '' | ?????*) return 1 ;; esac
+		set -- "$@" "$((0x$group))"
+	done
+	[ "$#" = 8 ] || return 1
+	hexword "$(($1 >> 8))" "$(($1 & 255))" "$(($2 >> 8))" "$(($2 & 255))"
+	hexword "$(($3 >> 8))" "$(($3 & 255))" "$(($4 >> 8))" "$(($4 & 255))"
+	hexword "$(($5 >> 8))" "$(($5 & 255))" "$(($6 >> 8))" "$(($6 & 255))"
+	hexword "$(($7 >> 8))" "$(($7 & 255))" "$(($8 >> 8))" "$(($8 & 255))"
+}
+
+DRY=${DRY-1}
+dry=1
+[ "$DRY" = 0 ] && dry=0
+INTERVAL=${INTERVAL:-1}
+case $INTERVAL in [1-9] | 10) ;; *) die "INTERVAL=$INTERVAL: a whole number of seconds, 1 to 10" ;; esac
+# An IP address and a port, never a host name: kapkan edge listens on one
+# address of a name (127.0.0.1 for localhost), and curl may try another of
+# its addresses first, one that any local user can listen on.
+STATUS_LISTEN=${STATUS_LISTEN:-127.0.0.1:9102}
+listen_bad="STATUS_LISTEN=$STATUS_LISTEN: not host:port with an IP address; write the IP address kapkan edge listens on (127.0.0.1 for localhost)"
+host=${STATUS_LISTEN%:*} port=${STATUS_LISTEN##*:}
+case $port in
+[1-9] | [1-9][0-9] | [1-9][0-9][0-9] | [1-9][0-9][0-9][0-9] | [1-9][0-9][0-9][0-9][0-9]) ;;
+*) die "$listen_bad" ;;
+esac
+[ "$port" -le 65535 ] || die "$listen_bad"
+# cover: the local addresses, as the kernel's TCP tables spell them, whose
+# listeners count for the address the reads go to (owned says why each
+# does). For an IPv4 read address R: R and 0.0.0.0 in tcp, ::ffff:R and
+# ::ffff:0.0.0.0 in tcp6, and :: too for a wildcard STATUS_LISTEN (wild=1),
+# which is read on 127.0.0.1. For an IPv6 read address: it and ::. ANY6 is
+# :: as tcp6 prints it.
+ANY6=$(hex6 ::)
+wild=0
+case $host in
+'' | 0.0.0.0) wild=1 ;;
+\[*\])
+	inner=${host#\[}
+	cover=$(hex6 "${inner%\]}") || die "$listen_bad"
+	# An IPv4-mapped address, however it is written ([::ffff:7f00:1]): Go
+	# listens on one as plain IPv4, which tcp lists, so no look would ever
+	# find kapkan edge on it.
+	if mapped "$cover"; then
+		die "$listen_bad"
+	fi
+	# ::, however it is written ([::], [::0], [0::]), is a wildcard, as it is
+	# to kapkan edge.
+	[ "$cover" != "$ANY6" ] || wild=1
+	cover="$cover $ANY6"
+	;;
+*)
+	dotted "$host" || die "$listen_bad"
+	cover="$(hex4 "$host") $(hex4 0.0.0.0) $(hex4in6 "$host") $(hex4in6 0.0.0.0)"
+	;;
+esac
+if [ "$wild" = 1 ]; then
+	host=127.0.0.1
+	cover="$(hex4 127.0.0.1) $(hex4 0.0.0.0) $(hex4in6 127.0.0.1) $(hex4in6 0.0.0.0) $ANY6"
+fi
+base="http://$host:$port"
+# The line the kernel prints in /proc/net/tcp and tcp6 for a LISTEN socket on
+# status_listen's port, whatever its address: owned reads the address itself.
+LISTEN_STATUS="^ *[0-9]*: [0-9A-F]*:$(printf %04X "$port") [0-9A-F]*:[0-9A-F]* 0A "
+BIRD_SOCKET=${BIRD_SOCKET-}
+case $BIRD_SOCKET in
+'') ;;
+*' '* | *'	'* | [!/]*) die "BIRD_SOCKET=$BIRD_SOCKET: an absolute path without blanks" ;;
+esac
+
+# Pair I drives protocol proto_I from address addr_I. Each distinct address
+# (or node) is key K, read once a round for the pairs in pairs_K.
+n=0 nk=0 kind='' protos='' map=''
+for pair in ${STEER_MAP-}; do
+	case $pair in *=*) ;; *) die "STEER_MAP: $pair is not ADDRESS=PROTOCOL" ;; esac
+	addr=${pair%=*} proto=${pair##*=}
+	case $addr in
+	node) is=node ;;
+	'' | *[!0-9A-Fa-f.:]*) die "STEER_MAP: $addr is neither an address nor node" ;;
+	*:*)
+		# kapkan edge answers for an address in its own spelling: an IPv6
+		# address in lowercase, without leading zeros or a dotted quad.
+		case $addr in
+		*[A-F.]* | 0[0-9a-f]* | *:0[0-9a-f]*) die "STEER_MAP: $addr is not written as kapkan edge names it (kapkan edge -check lists its targets)" ;;
+		esac
+		is=vip
+		;;
+	*[!0-9.]*) die "STEER_MAP: $addr is neither an address nor node" ;;
+	*.*)
+		# An IPv4 address too, in its spelling: no octet with a leading zero.
+		case .$addr in
+		*.0[0-9]*) die "STEER_MAP: $addr is not written as kapkan edge names it (kapkan edge -check lists its targets)" ;;
+		esac
+		dotted "$addr" || die "STEER_MAP: $addr is neither an address nor node"
+		is=vip
+		;;
+	*) die "STEER_MAP: $addr is neither an address nor node" ;;
+	esac
+	case $proto in
+	'' | [!A-Za-z_]* | *[!A-Za-z0-9_]*) die "STEER_MAP: $proto is not a bird protocol name" ;;
+	[Aa][Ll][Ll]) die "STEER_MAP: $addr=$proto: all is bird's word for every protocol; map the one protocol that exports this address" ;;
+	esac
+	[ -n "$kind" ] || kind=$is
+	[ "$kind" = "$is" ] || die "STEER_MAP maps node beside addresses: kapkan edge answers for its steering.vips, or for the node when it lists none"
+	case " $protos " in *" $proto "*) die "STEER_MAP names protocol $proto twice" ;; esac
+	protos="$protos $proto"
+	n=$((n + 1))
+	[ "$n" -le 64 ] || die "STEER_MAP maps more than 64 pairs"
+	k=1
+	while [ "$k" -le "$nk" ]; do
+		eval "[ \"\$key_$k\" != \"\$addr\" ]" || break
+		k=$((k + 1))
+	done
+	[ "$k" -le "$nk" ] || eval "nk=$k key_$k=\$addr match_$k=0 pairs_$k="
+	eval "addr_$n=\$addr proto_$n=\$proto pairs_$k=\"\$pairs_$k $n\""
+	map="$map${map:+ }$addr=$proto"
+done
+[ "$n" -gt 0 ] || die "STEER_MAP is empty: map each steered address to its bird protocol in /etc/kapkan/steer.env"
+command -v curl >/dev/null 2>&1 || die "curl is not installed"
+if [ "$dry" = 0 ]; then
+	command -v birdc >/dev/null 2>&1 || die "birdc is not installed: install bird2, or set DRY=1"
+fi
+
+birdc_run() {
+	if [ -n "$BIRD_SOCKET" ]; then
+		birdc -s "$BIRD_SOCKET" "$@" </dev/null
+	else
+		birdc "$@" </dev/null
+	fi
+}
+
+log 6 "start dry=$dry interval=$INTERVAL status_listen=$host:$port bird_socket=${BIRD_SOCKET:-default} consumer=$CONSUMER map=\"$map\""
+
+# bird's state, read once and changed in nothing. Live only: DRY runs no birdc.
+if [ "$dry" = 0 ]; then
+	i=1
+	while [ "$i" -le "$n" ]; do
+		eval "addr=\$addr_$i proto=\$proto_$i"
+		out=$(birdc_run show protocols "$proto" 2>&1)
+		# The row whose Name is the protocol, below bird's header line (bird's
+		# own refusals start with the name too); State is its fourth column.
+		state=$(printf '%s\n' "$out" | {
+			header=0
+			while IFS=' ' read -r f1 f2 f3 f4 _; do
+				if [ "$header" = 1 ] && [ "$f1" = "$proto" ] && [ -n "$f4" ]; then
+					printf '%s' "$f4"
+					break
+				fi
+				[ "$f1 $f2 $f3 $f4" != "Name Proto Table State" ] || header=1
+			done
+		})
+		if [ -n "$state" ]; then
+			log 6 "bird $addr protocol=$proto state=$state"
+		else
+			# A configuration error only when bird itself refuses the name: its
+			# greeting, then its answer. Anything else (bird not up yet, or
+			# going down) is a warning; the next definite answer applies.
+			case $out in
+			"BIRD "*" ready.$NL"*)
+				case ${out#*"$NL"} in
+				'syntax error'* | 'Protocol name required'* | "$proto is not a protocol"*)
+					die "bird has no protocol $proto (STEER_MAP $addr=$proto): $(clean "$out")"
+					;;
+				esac
+				;;
+			esac
+			log 4 "bird $addr protocol=$proto state=unknown reply=\"$(clean "$out")\""
+		fi
+		i=$((i + 1))
+	done
+fi
+
+# probe: the safety's one look a period at this box's :443. fire=1 from the
+# third period in a row with the loopback probe refused (curl exit 7) and the
+# kernel's TCP tables listing no :443 listener.
+refused=0 fire=0 safety=clear
+probe() {
+	now=clear
+	curl -q --noproxy '*' -sk -o /dev/null -m2 https://127.0.0.1/
+	if [ "$?" -eq 7 ]; then
+		# curl's 7 is any failed connect, and a firewall's REJECT refuses as a
+		# port nobody listens on does. The kernel's own tables tell them
+		# apart, read as kapkan edge reads them: tcp6 is absent only on a
+		# kernel without IPv6, and a table that cannot be read holds. Not ss,
+		# which exits 0 and lists nothing when it cannot read the sockets.
+		set -- /proc/net/tcp
+		[ ! -e /proc/net/tcp6 ] || set -- "$@" /proc/net/tcp6
+		err=$(grep -q "$LISTEN443" "$@" 2>&1)
+		case $? in
+		0) refused=0 now=refused_with_listener ;;
+		1)
+			refused=$((refused + 1))
+			[ "$refused" -lt 3 ] || now=fired
+			;;
+		*) refused=0 now="tables_unreadable reply=\"$(clean "$err")\"" ;;
+		esac
+	else
+		refused=0
+	fi
+	fire=0
+	[ "$refused" -lt 3 ] || fire=1
+	[ "$now" != "$safety" ] || return 0
+	safety=$now
+	case $now in
+	clear) log 6 "safety state=clear" ;;
+	fired) log 5 "safety state=fired probe=refused listener=none periods=3" ;;
+	*) log 4 "safety state=$now" ;;
+	esac
+}
+
+# covers ADDRESS: whether ADDRESS, a local address as the tables spell it, is
+# one of cover's.
+covers() {
+	case " $cover " in *" $1 "*) return 0 ;; esac
+	return 1
+}
+# owned: the look, once a period before any read: whether kapkan edge
+# holds the address the reads go to, from the LISTEN sockets on
+# status_listen's port in the kernel's TCP tables, tcp6 too unless the
+# kernel has no IPv6. Sets distrust empty when it does; else to what the
+# tables list instead: owner_uid=N not_root, owner=other_address,
+# owner=none, or tables_unreadable with sed's own words.
+#
+# A listener counts when it is on an address in cover: one where it gets the
+# reads, or where, owned by root, it keeps every other user off the address
+# they go to. For an IPv4 read address that is the address itself and
+# 0.0.0.0, and both again mapped into IPv6 (::ffff:127.0.0.1), as tcp6 lists
+# an IPv6 socket bound there, which takes their connections too; Go listens
+# on a mapped address as plain IPv4, so kapkan edge is never one of those. A
+# wildcard STATUS_LISTEN is read on 127.0.0.1, and kapkan edge listens on a
+# wildcard as one dual-stack socket, which tcp6 lists as ::, so :: counts for
+# it too. Never :: for a dotted STATUS_LISTEN: beside kapkan edge on
+# 127.0.0.1, any user may listen on [::] for IPv6 alone, which gets none of
+# the reads, and would then hold every address. For an IPv6 read address,
+# the address itself and ::; never 0.0.0.0, which keeps no one off it.
+#
+# Another user's listener (any uid but 0, a system account's too) on an
+# address in cover holds every address, even beside root's, with one
+# exception. While kapkan edge listens as root on the read address or on a
+# wildcard, the kernel lets no other user listen on an address in cover, but
+# on :: under a wildcard STATUS_LISTEN, beside kapkan edge on 127.0.0.1
+# (the shipped status_listen): there any user may listen on [::] for
+# IPv6 alone, which gets none of the reads, as they go to 127.0.0.1. And
+# beside a listener on an IPv4 address of the port, or on a mapped one, the
+# kernel refuses any other user a [::] that takes IPv4 too, whichever binds
+# first, unless the two are bound to different devices (SO_BINDTODEVICE;
+# kapkan edge binds none). So under a wildcard another user's :: does not
+# count while root listens on such an address: it takes IPv6 alone. With no
+# such root listener it counts, as it may take the reads. This never holds a
+# healthy box. Beside a root listener that is not kapkan edge, such as a
+# root [::] that takes IPv6 alone (nginx's ipv6only=on) with a wildcard
+# STATUS_LISTEN, a user on 127.0.0.1, 0.0.0.0 or a mapped address gets the
+# reads, and this holds. Else root's listener there lets the period read.
+# The address is matched, not the port alone: a root daemon on another
+# address of the port (bacula-fd's default port is 9102 too) leaves the read
+# address free, and any user could bind it while kapkan edge is stopped.
+#
+# Since Linux 4.4 the kernel lists a table's LISTEN sockets before any other
+# socket, and it writes the table only as it is read. So each sed stops at
+# the first row that is not a listener, and a look costs the box's
+# listeners, not its connections, which run to hundreds of thousands under
+# a flood. What remains: a listener that appears between a period's look
+# and its reads is read that period; the next look sees it.
+owned() {
+	set -- /proc/net/tcp
+	[ ! -e /proc/net/tcp6 ] || set -- "$@" /proc/net/tcp6
+	rows=''
+	for table; do
+		if ! got=$(sed -n -e 1d -e "/$LISTENING/!q" -e "/$LISTEN_STATUS/p" "$table" 2>/dev/null); then
+			# sed's own words, read again from its stderr alone: a row it
+			# printed before it failed is no reply.
+			distrust="tables_unreadable reply=\"$(clean "$(sed -n -e 1d -e "/$LISTENING/!q" -e "/$LISTEN_STATUS/p" "$table" 2>&1 >/dev/null)")\""
+			return 0
+		fi
+		[ -z "$got" ] || rows=$rows$got$NL
+	done
+	# A row's local address is its second field, ADDRESS:PORT, and its uid
+	# the eighth. root4: root listens on an IPv4 address of the port (eight
+	# digits, in tcp) or a mapped one; any6: the first other user on :: under
+	# a wildcard, which counts only without root4, whichever row comes first.
+	distrust=$(printf '%s' "$rows" | {
+		root='' user='' other='' root4='' any6=''
+		while IFS=' ' read -r _ at _ _ _ _ _ uid _; do
+			at=${at%:*}
+			if [ "$uid" = 0 ] && { [ "${#at}" = 8 ] || mapped "$at"; }; then
+				root4=1
+			fi
+			if ! covers "$at"; then
+				other=1
+			elif [ "$uid" = 0 ]; then
+				root=1
+			elif [ "$wild" = 1 ] && [ "$at" = "$ANY6" ]; then
+				any6=${any6:-$uid}
+			else
+				user=${user:-$uid}
+			fi
+		done
+		[ -n "$root4" ] || user=${user:-$any6}
+		if [ -n "$user" ]; then
+			printf 'owner_uid=%s not_root' "$user"
+		elif [ -n "$root" ]; then
+			:
+		elif [ -n "$other" ]; then
+			printf owner=other_address
+		else
+			printf owner=none
+		fi
+	})
+}
+
+# ask K: kapkan edge's verdict for key K. Sets rc (curl's exit) and act:
+# enable, disable (with cause) or hold (with why and prio).
+ask() {
+	act=hold verdict='' reason='' why='' prio=4 key='' match=0
+	eval "key=\$key_$1 match=\$match_$1"
+	# A read carries the reader's name only once an answer has named this
+	# address as STEER_MAP writes it: a named read then held for its spelling
+	# would tell -wait and the brain that this consumer acted on it. Who holds
+	# the read address needs no check here: ask runs only after a look of its
+	# own period found root there.
+	q=dry=1
+	[ "$match" = 0 ] || q="consumer=$CONSUMER&dry=$dry"
+	[ "$key" = node ] || q="vip=$key&$q"
+	# The braces take the shell's own stderr as well: bash warns there of a
+	# NUL byte in the answer, and the journal gets stdout's lines only.
+	{ resp=$(curl -q -g --noproxy '*' -s -m 2 --max-filesize 65536 --limit-rate 256K -w '\n%{http_code}' "$base/steer?$q" 2>/dev/null); } 2>/dev/null
+	rc=$?
+	if [ "$rc" -ne 0 ]; then
+		why="no_answer curl=$rc"
+		return 0
+	fi
+	code=${resp##*"$NL"} body=${resp%%"$NL"*}
+	# kapkan edge's answer starts with target, verdict and reason, in that
+	# order; JSON escapes a quote, so no later text can pose as them. Each is
+	# at most 64 bytes of printable ASCII, as kapkan edge's tokens are, so
+	# what an answer puts in a log line can neither make it long enough for
+	# journald to split nor carry a byte journalctl would not print.
+	fields=$(printf '%s\n' "$body" | sed -n 's/^{"target":"\([0-9A-Za-z.:_-]\{1,64\}\)","verdict":"\([a-z]\{1,64\}\)","reason":"\([] !#-[^-~]\{0,64\}\)"[,}].*$/\1|\2|\3/p')
+	if [ -n "$fields" ]; then
+		target=${fields%%|*} rest=${fields#*|}
+		verdict=${rest%%|*} reason=${rest#*|}
+		if [ "$target" != "$key" ]; then
+			eval "match_$1=0"
+			why="http=$code target=$target"
+			return 0
+		fi
+		eval "match_$1=1"
+		if [ "$code" = 200 ] && [ "$verdict" = announce ]; then
+			act=enable
+		elif [ "$code" = 503 ] && { [ "$verdict" = withdraw ] || [ "$verdict" = drain ]; }; then
+			act=disable cause="cause=kapkan verdict=$verdict reason=$reason"
+		elif [ "$code" = 425 ] && [ "$verdict" = unknown ]; then
+			why="http=425 verdict=unknown reason=$reason" prio=6
+		else
+			why="http=$code verdict=$verdict not_kapkan"
+		fi
+		return 0
+	fi
+	msg=$(printf '%s\n' "$body" | sed -n 's/^{"error":"\(.*\)"}$/\1/p')
+	if [ -n "$msg" ]; then
+		why="http=$code msg=\"$(clean "$msg")\""
+	else
+		why="http=$code not_kapkan"
+	fi
+}
+
+# apply enable|disable PROTOCOL. Sets bird to enabled, disabled,
+# already_enabled, already_disabled, or failed with brc and reply.
+apply() {
+	out=$(birdc_run "$1" "$2" 2>&1)
+	brc=$?
+	case "$NL$out$NL" in
+	*"$NL$2: ${1}d$NL"*) bird=${1}d ;;
+	*"$NL$2: already ${1}d$NL"*) bird=already_${1}d ;;
+	*) bird=failed reply=$(clean "$out") ;;
+	esac
+}
+
+# emit I PRIORITY SIG LINE: LINE, unless SIG is pair I's last.
+emit() {
+	last=''
+	eval "last=\${last_$1-}"
+	[ "$3" = "$last" ] || log "$2" "$4"
+	eval "last_$1=\$3"
+}
+
+# drive I: pair I's action this round, as act (and reason, cause, why, prio,
+# distrust) names it, applied and logged.
+drive() {
+	eval "addr=\$addr_$1 proto=\$proto_$1"
+	case $act in
+	enable) word=announce what="reason=$reason" ;;
+	disable) word=withdraw what=$cause ;;
+	distrust)
+		# A hold for who holds the read address: one line for every pair,
+		# which the round logs once (tell) when it is new for any of them.
+		line="hold status_listen=$host:$port $distrust"
+		last=''
+		eval "last=\${last_$1-}"
+		[ "$line" = "$last" ] || tell=1
+		eval "last_$1=\$line"
+		return 0
+		;;
+	*)
+		line="hold $addr protocol=$proto $why"
+		emit "$1" "$prio" "$line" "$line"
+		return 0
+		;;
+	esac
+	if [ "$dry" = 1 ]; then
+		line="would_$word $addr protocol=$proto $what"
+		emit "$1" 5 "$line" "$line"
+		return 0
+	fi
+	apply "$act" "$proto"
+	sig="$word $addr protocol=$proto $what"
+	case $bird in
+	enabled | disabled)
+		log 5 "$sig bird=$bird"
+		eval "last_$1=\$sig"
+		;;
+	already_*) emit "$1" 6 "$sig" "$sig bird=$bird" ;;
+	*)
+		line="error $addr protocol=$proto birdc=$act exit=$brc reply=\"$reply\""
+		emit "$1" 3 "$line" "$line"
+		;;
+	esac
+}
+
+while :; do
+	probe
+	if [ "$fire" = 1 ]; then
+		# The safety disables every protocol first, and never waits for the
+		# look. The reads below change nothing this round; they keep kapkan
+		# edge's record of its reader.
+		act=disable cause=cause=safety
+		i=1
+		while [ "$i" -le "$n" ]; do
+			drive "$i"
+			i=$((i + 1))
+		done
+	fi
+	# One look a round, before any read (owned says why it is cheap enough).
+	owned
+	k=1 silent='' tell=0 pairs=''
+	while [ "$k" -le "$nk" ]; do
+		if [ -n "$distrust" ]; then
+			# The look did not find root alone on the read address: nothing
+			# is read this round, and every pair holds unasked.
+			act=distrust
+		elif [ -n "$silent" ]; then
+			# kapkan edge gave no answer earlier this round: the rest hold
+			# unasked, so a round waits out one timeout at most.
+			act=hold why=$silent prio=4
+		else
+			ask "$k"
+			[ "$rc" -eq 0 ] || silent=$why
+		fi
+		if [ "$fire" = 0 ]; then
+			eval "pairs=\$pairs_$k"
+			for i in $pairs; do
+				drive "$i"
+			done
+		fi
+		k=$((k + 1))
+	done
+	[ "$tell" = 0 ] || log 4 "hold status_listen=$host:$port $distrust"
+	sleep "$INTERVAL"
+done

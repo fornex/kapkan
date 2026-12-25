@@ -690,6 +690,12 @@ the lever, HTTP/3, shared addresses, what fails how — in
 [`engine/deploy/edge.example.yaml`](engine/deploy/edge.example.yaml) and
 [`engine/deploy/kapkan-edge.service`](engine/deploy/kapkan-edge.service); releases after 1.8.0
 carry them in the archive's `deploy/` and, from a package, in `/usr/share/kapkan/`.
+Beside them ship the steering consumer for bird2,
+[`engine/deploy/kapkan-steer-bird`](engine/deploy/kapkan-steer-bird), its
+[unit](engine/deploy/kapkan-steer-bird.service) and
+[`steer.example.env`](engine/deploy/steer.example.env): with `steering` on, it drives your bird2 from the
+node's verdict, watch-only (`DRY=1`) until you set `DRY=0`. A package puts the script in `/usr/local/bin`
+and the other two in `/usr/share/kapkan/`.
 
 ### Going live
 
