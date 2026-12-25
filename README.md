@@ -168,7 +168,9 @@ Rules:
 - A host is owned by the group with the **most specific (longest) matching prefix**;
   hosts matched by no group fall back to the implicit `global` group carrying the
   top-level `thresholds`. Group prefixes must lie inside `networks`.
-- `thresholds` is optional — omitted, the group inherits the global thresholds.
+- `thresholds` is optional — omitted, the group inherits the global thresholds. A block
+  that is present **replaces the global one whole**: a limit it leaves out is not watched
+  for the group, even when the global block sets it.
 - `ban: false` keeps detection and notifications but disables automatic RTBH for the
   group's hosts (manual bans still work).
 - `calculation: total` evaluates the **sum** of the group's traffic instead of each

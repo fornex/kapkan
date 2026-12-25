@@ -87,6 +87,17 @@ func WarnNoVolumeThreshold(log *slog.Logger, cfg *config.Config) {
 	}
 }
 
+// setsFlowsThreshold reports whether any group watches flows_per_sec, in either
+// direction.
+func setsFlowsThreshold(cfg *config.Config) bool {
+	for _, g := range cfg.Groups {
+		if g.Thresholds.FlowsPerSec > 0 || (g.OutThresholds != nil && g.OutThresholds.FlowsPerSec > 0) {
+			return true
+		}
+	}
+	return false
+}
+
 // ApplyReload pushes a freshly loaded configuration into the components that
 // cannot simply re-read the store on their next tick.
 //

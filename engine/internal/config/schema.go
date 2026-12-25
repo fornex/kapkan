@@ -69,6 +69,11 @@ var numericBounds = map[string]map[string]float64{
 	"ban.max_bans_per_window":      {"minimum": 0},
 	"ban.ban_window_seconds":       {"minimum": 0},
 
+	// 0 is "not watched"; that at least one is set is a rule of the block.
+	"thresholds.pps":           {"minimum": 0},
+	"thresholds.mbps":          {"minimum": 0},
+	"thresholds.flows_per_sec": {"minimum": 0},
+
 	"baseline.factor":              {"minimum": 1.5, "maximum": 100},
 	"baseline.half_life_seconds":   {"minimum": 10, "maximum": 604800},
 	"baseline.warmup_seconds":      {"minimum": 0, "maximum": 86400},

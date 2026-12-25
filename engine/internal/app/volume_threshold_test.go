@@ -35,3 +35,21 @@ func TestWarnNoVolumeThreshold(t *testing.T) {
 		t.Errorf("mbps is set, yet the log says:\n%s", buf.String())
 	}
 }
+
+// TestSetsFlowsThreshold: the sFlow notice about flows_per_sec is for those who
+// set that limit, in any group and direction, and for nobody else.
+func TestSetsFlowsThreshold(t *testing.T) {
+	for name, tc := range map[string]struct {
+		g    config.Group
+		want bool
+	}{
+		"mbps only": {config.Group{Thresholds: config.Thresholds{Mbps: 1300}, OutThresholds: &config.Thresholds{PPS: 1}}, false},
+		"incoming":  {config.Group{Thresholds: config.Thresholds{FlowsPerSec: 1}}, true},
+		"outgoing":  {config.Group{OutThresholds: &config.Thresholds{FlowsPerSec: 1}}, true},
+	} {
+		cfg := &config.Config{Groups: []config.Group{{Name: "global"}, tc.g}}
+		if got := setsFlowsThreshold(cfg); got != tc.want {
+			t.Errorf("%s: got %v, want %v", name, got, tc.want)
+		}
+	}
+}
