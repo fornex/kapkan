@@ -126,19 +126,23 @@ func (d *DB) Lookup(addr netip.Addr) (Info, bool) {
 	return info, ok
 }
 
-// ASNNetworks returns the networks the ASN database assigns to any of asns, and
-// how many each contributed. It walks the whole database, so it is for load
-// time, never for the flow path.
-func (d *DB) ASNNetworks(asns []uint32) ([]netip.Prefix, map[uint32]int, error) {
-	if !d.HasASN() {
-		return nil, nil, fmt.Errorf("geoip: no asn database is loaded")
+// ASNNetworks returns the networks the ASN database at path assigns to any of
+// asns, and how many each contributed. It walks the whole database, so it is for
+// load time, never for the flow path. It opens the file for itself instead of
+// borrowing a DB: a database replaced on disk since startup is read in its new
+// version, and the walk cannot outlive a DB closed at shutdown.
+func ASNNetworks(path string, asns []uint32) ([]netip.Prefix, map[uint32]int, error) {
+	r, err := maxminddb.Open(path)
+	if err != nil {
+		return nil, nil, fmt.Errorf("geoip: open asn database %q: %w", path, err)
 	}
+	defer func() { _ = r.Close() }()
 	found := make(map[uint32]int, len(asns))
 	for _, a := range asns {
 		found[a] = 0
 	}
 	var out []netip.Prefix
-	for res := range d.asn.Networks() {
+	for res := range r.Networks() {
 		// The number alone: decoding the organization too would allocate a
 		// string for every network in the database.
 		var rec struct {

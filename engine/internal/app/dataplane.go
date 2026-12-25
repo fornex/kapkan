@@ -94,7 +94,7 @@ func (a *App) ApplyReload(cfg *config.Config) {
 	// stay — an agent token nothing binds to a node (edge-spec §9 risk 6).
 	WarnUnboundAgentTokens(a.log, cfg)
 	if a.Engine != nil {
-		a.applyTrusted(cfg)
+		a.applyTrusted()
 	}
 	if a.Dataplane == nil {
 		if cfg.DataplaneEnabled() {

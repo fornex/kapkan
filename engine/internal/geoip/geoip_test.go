@@ -166,12 +166,7 @@ func TestNilAndInvalid(t *testing.T) {
 // TestASNNetworks: the walk returns exactly the asked systems' networks, IPv4 in
 // IPv4 form, and says which systems the database does not know.
 func TestASNNetworks(t *testing.T) {
-	db, err := Open(asnDB, "")
-	if err != nil {
-		t.Fatal(err)
-	}
-	t.Cleanup(func() { _ = db.Close() })
-	nets, found, err := db.ASNNetworks([]uint32{64500, 64502, 65535})
+	nets, found, err := ASNNetworks(asnDB, []uint32{64500, 64502, 65535})
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -186,14 +181,7 @@ func TestASNNetworks(t *testing.T) {
 		t.Errorf("found = %v", found)
 	}
 
-	country, err := Open("", countryDB)
-	if err != nil {
-		t.Fatal(err)
-	}
-	t.Cleanup(func() { _ = country.Close() })
-	for _, d := range []*DB{nil, country} {
-		if _, _, err := d.ASNNetworks([]uint32{64500}); err == nil {
-			t.Error("no ASN database, yet no error")
-		}
+	if _, _, err := ASNNetworks("testdata/absent.mmdb", []uint32{64500}); err == nil {
+		t.Error("no ASN database, yet no error")
 	}
 }
