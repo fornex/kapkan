@@ -21,6 +21,11 @@ security-relevant.
 
 ### Config changes
 
+- **Loosened** `thresholds` and `hostgroups[].thresholds`: `pps`, `mbps` and `flows_per_sec` are no
+  longer all required. Any one limit is enough, the per-protocol ones included; 0 or absent disables
+  a limit, with or without a `baseline`. No migration: existing configs mean what they meant.
+  Install the new binary before you remove a limit: an older one refuses the file. A group with
+  neither `pps` nor `mbps` is named by `-check-config` and in the log.
 - **Added** `notify.mattermost` (`webhook_url`, optional `channel`, `username`, `footer`): a native
   Mattermost channel. No migration: existing configs are unaffected, and a Slack channel pointed at
   a Mattermost webhook keeps working as before.

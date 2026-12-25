@@ -5,11 +5,13 @@
   var K = w.K, I = w.I18N, h = K.h, V = w.Views;
 
   /* ===== HOSTGROUPS ===== */
+  /* a limit left at 0 is switched off, not a limit of zero packets */
+  function thrText(v) { return v ? I.abbr(v) : I.t("hs.nolimit"); }
   /* full policy detail for one group — shown in the expanded table row */
   function groupBody(g) {
     var thr = g.thresholds || {};
     var thrRows = Object.keys(thr).map(function (k) {
-      return [h("dt", { class: "mono", text: k }), h("dd", { class: "mono", text: I.abbr(thr[k]) })];
+      return [h("dt", { class: "mono", text: k }), h("dd", { class: "mono", text: thrText(thr[k]) })];
     });
     var bgpRows = [
       [h("dt", { text: I.t("hg.nexthop") }), h("dd", { class: "mono", text: g.next_hop || I.t("common.na") })],
@@ -206,7 +208,7 @@
       h("div", { class: "tablewrap" }, h("table", { class: "tbl" }, [
         h("thead", {}, h("tr", {}, [V.th("col.metric"), V.thNum("col.value")])),
         h("tbody", {}, Object.keys(thr).map(function (k) {
-          return h("tr", {}, [h("td", {}, [h("span", { text: I.label("metric", k) }), h("span", { class: "mono td-muted", text: "  " + k })]), h("td", { class: "num", text: I.abbr(thr[k]) })]);
+          return h("tr", {}, [h("td", {}, [h("span", { text: I.label("metric", k) }), h("span", { class: "mono td-muted", text: "  " + k })]), h("td", { class: "num", text: thrText(thr[k]) })]);
         }))
       ]))
     ]);

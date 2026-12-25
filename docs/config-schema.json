@@ -757,7 +757,6 @@
             "additionalProperties": false,
             "properties": {
               "flows_per_sec": {
-                "minimum": 1,
                 "type": "integer"
               },
               "frag_mbps": {
@@ -773,11 +772,9 @@
                 "type": "integer"
               },
               "mbps": {
-                "minimum": 1,
                 "type": "integer"
               },
               "pps": {
-                "minimum": 1,
                 "type": "integer"
               },
               "tcp_mbps": {
@@ -1188,7 +1185,6 @@
       "additionalProperties": false,
       "properties": {
         "flows_per_sec": {
-          "minimum": 1,
           "type": "integer"
         },
         "frag_mbps": {
@@ -1204,11 +1200,9 @@
           "type": "integer"
         },
         "mbps": {
-          "minimum": 1,
           "type": "integer"
         },
         "pps": {
-          "minimum": 1,
           "type": "integer"
         },
         "tcp_mbps": {

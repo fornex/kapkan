@@ -119,6 +119,11 @@ func checkConfigTo(w io.Writer, path string) int {
 	for _, g := range cfg.Groups {
 		p("    - %-20s calc=%-8s ban=%-5t  %s\n", g.Name, g.Calc, g.BanEnabled, ladderString(g.Escalation))
 	}
+	if groups := cfg.GroupsWithoutVolumeThreshold(); len(groups) > 0 {
+		p("  WARNING: no pps and no mbps threshold in: %s\n"+
+			"           A flood that crosses none of the other thresholds there is not detected,\n"+
+			"           and flows_per_sec never fires for sFlow.\n", strings.Join(groups, ", "))
+	}
 	printDataplaneWarnings(cfg)
 	printEdgeWarnings(w, cfg)
 	return 0
@@ -337,6 +342,7 @@ func run(configPath, pidPath string, log *slog.Logger) error {
 	// Said at start as well as on every reload (ApplyReload), so an unbound
 	// agent token is never a warning only -check-config would have shown.
 	app.WarnUnboundAgentTokens(log, cfg)
+	app.WarnNoVolumeThreshold(log, cfg)
 
 	// Record our pid so `kapkan -s reload|stop`, and the unit's ExecReload that
 	// runs it, can find us. A failure here is not fatal — the daemon runs fine,
