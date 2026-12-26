@@ -227,6 +227,9 @@ Two scripts, run in a privileged container on the Docker Desktop linuxkit kernel
   (`numbers.txt` and `arm-c.txt` are what the guide quotes); each arm's lines
   in `numbers.txt` end with its pass/fail count, so quote nothing from an arm
   marked `FAILED`.
+  The shipped consumer and the verdict it reads are accepted by
+  `edge-e7-steer.sh` below; this arm keeps the E7.0 loop only until the
+  guide drops it.
 
 - **`edge-e6.sh`** — the edge track's E6 acceptance ("the fleet as a product",
   [`engine/docs/edge-spec.md`](../../docs/edge-spec.md) §8): tenancy,
@@ -276,12 +279,77 @@ Two scripts, run in a privileged container on the Docker Desktop linuxkit kernel
   nodes' live nginx renders, the per-node documents and the table dumps land in
   `/tmp/lab/logs/`.
 
+- **`edge-e7-steer.sh`** — the edge track's E7.5 acceptance
+  ([`engine/docs/edge-spec.md`](../../docs/edge-spec.md) §8, milestone E7):
+  self-steering as shipped, a node's own damped verdict read by the
+  operator's speaker, with **real bird2** on a router and on both nodes
+  (direct eBGP, BFD, one static per address declared `disabled`) and the
+  shipped `kapkan-steer-bird` run verbatim from the checkout as root in each
+  node's namespace — no systemd, its `birdc` and `curl` observed through
+  PATH shims only. Two addresses share both nodes; every route the router
+  carries comes from bird, and every timing is read from the router's own
+  `ip -ts monitor route`. The arms: watch mode runs no `birdc` at all and
+  `-wait` exits 10 on it; a new address stays out until `-s undrain -force`
+  while the second node joins by itself once its certificates — the shared
+  zone's validated through the other node, by fan-out, while the route
+  points there — answer TLS, and not while one of its two zones still waits
+  for its certificate; nginx killed takes a node out of the router's FIB in
+  2853–3075 ms and a restart under 1.5 s moves nothing; a drain is withdrawn
+  in the period that reads it (793–883 ms from the command), survives a
+  restart and returns after ten ticks with no hold-down; the hold-down
+  doubles 10, 20, 40, 60 s; the consumer's own safety fires on the third
+  refusal with kapkan edge dead or stopped; kapkan edge dead on both nodes
+  for a minute, restarted and swapped moves nothing; BFD takes a black-holed
+  node out in 233–289 ms and the hold timer in 8118–8792 ms; the router's
+  guard filters a bogus /24 and 0/0, and a receive limit disables a session
+  that floods it, back only on `birdc enable` once the node is fixed;
+  `birdc configure` costs 516–1014 ms of one node's share; the brain's
+  inventory marks an unread verdict after 30 s and a node's claim stale after
+  a minute of lost reports while it still polls, raises common-cause advice
+  when both nodes withdraw one address for one reason and clears it a minute
+  after the first returns, records each verdict change as an event (with
+  ClickHouse), and changes no document, no ban, no route; twenty idle seconds
+  of probes complete no handshake and write no log line above info. The
+  **negative control** is the v1.8 rule in watch mode beside it: under the
+  lever, a stopped or black-holed origin and a renamed pid file it says
+  withdraw on both nodes (under a flood's zone-wide challenge, on each node
+  that turned it on) while the router's routes stay byte-identical; with the
+  brain dead or dropped, a refused document, a vanished certificate or QUIC
+  blocked it says announce too. One **honest exception**: a zone moved away
+  from a node by placement leaves that node announced (a closed gate only
+  warns an announced address), so half the hash fails TLS for that name until
+  the operator drains the node — the v1.8 rule is right there, once. A
+  stretch arm, run last, puts ExaBGP on one node in place of bird and drives
+  the same verdict through `kapkan edge -steer`. Needs `kapkan`, Pebble and
+  the ClickHouse binary in `/tmp/lab`:
+
+  ```sh
+  # kapkan and Pebble as for edge-e6-anycast.sh, ClickHouse as for edge-e6.sh, then:
+  docker run --privileged --rm -v /tmp/lab:/lab -v "$PWD:/w" -w /w debian:13-slim \
+    sh -c 'apt-get update -qq && apt-get install -y -qq \
+             iproute2 iptables nginx openssl curl python3 procps iputils-ping ca-certificates tcpdump util-linux bird2 exabgp >/dev/null \
+           && KAPKAN=/lab/kapkan PEBBLE=/lab/pebble CLICKHOUSE=/lab/clickhouse bash engine/scripts/labnet/edge-e7-steer.sh'
+  ```
+
+  A run takes about 25 minutes. `ARMS="C J"` runs the setup, the
+  bootstrap and those arms only, and `P_EVENTS=0` runs without ClickHouse
+  (the brain's events are then not checked): a partial run that passes exits
+  3, never 0. `WATCHDOG_S` caps the run (by default twice the selected arms'
+  budget); a run it stops, like any run that does not finish, fails. Every
+  number is recorded with the container's `load1`; where that is a VM's
+  (Docker Desktop), a loop outside the container that appends
+  `EPOCH LOAD1 LOAD5 LOAD15` from the host's `uptime` to
+  `/tmp/lab/host-load.txt` every 10 s adds the host's. The logs and
+  `numbers.txt` land in `/tmp/lab/logs/`; quote nothing from an arm marked
+  `FAILED`.
+
 ## Never two rigs at once
 
 Each of these scripts owns the whole container's network namespaces, `/etc/hosts`
 and its `/tmp`, and several bind privileged ports. Check `docker ps` for a
 running privileged `debian:13-slim` before starting one — another session may be
-part-way through one of them (`edge-e5.sh`, `edge-e6-anycast.sh`, `edge-e6.sh`) — and wait for it to finish.
+part-way through one of them (`edge-e5.sh`, `edge-e6-anycast.sh`, `edge-e6.sh`,
+`edge-e7-steer.sh`) — and wait for it to finish.
 
 ## VRF
 
