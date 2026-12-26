@@ -62,6 +62,8 @@ var numericBounds = map[string]map[string]float64{
 
 	"sampling.default_rate": {"minimum": 1},
 
+	"trusted_networks.asns": {"minimum": 1},
+
 	"ban.ttl_seconds":              {"minimum": 1},
 	"ban.unban_hysteresis_seconds": {"minimum": 0},
 	"ban.max_active_bans":          {"minimum": 1},

@@ -41,10 +41,13 @@ type Config struct {
 	// and everything else is bucketed under "other", bounding metric
 	// cardinality. When empty a hard cap on distinct exporter labels provides
 	// the same protection automatically. It does not affect detection.
-	FlowSources        []string   `yaml:"flow_sources"`
-	Networks           []string   `yaml:"networks"`
-	ProtectedWhitelist []string   `yaml:"protected_whitelist"`
-	Thresholds         Thresholds `yaml:"thresholds"`
+	FlowSources        []string `yaml:"flow_sources"`
+	Networks           []string `yaml:"networks"`
+	ProtectedWhitelist []string `yaml:"protected_whitelist"`
+	// TrustedNetworks are remote networks whose traffic is left out of
+	// detection. See the TrustedNetworks type.
+	TrustedNetworks TrustedNetworks `yaml:"trusted_networks"`
+	Thresholds      Thresholds      `yaml:"thresholds"`
 	// ThresholdsOutgoing enables detection of attacks ORIGINATED by
 	// protected hosts (compromised machines). Absent, outgoing traffic is
 	// not even counted.
@@ -100,6 +103,10 @@ type Config struct {
 	// Parsed forms, populated by validate().
 	NetworkPrefixes []netip.Prefix `yaml:"-"`
 	WhitelistAddrs  []netip.Addr   `yaml:"-"`
+	// TrustedPrefixes is the parsed trusted_networks.prefixes. The networks of
+	// trusted_networks.asns are not here: they come from the GeoIP database,
+	// which the daemon opens, never this package.
+	TrustedPrefixes []netip.Prefix `yaml:"-"`
 	// protectedAddrs4/6 are the total address counts of the protected networks
 	// per family (float64 because an IPv6 range exceeds uint64), populated in
 	// validate() and read by the mitigator's blast-radius fraction guard.
@@ -184,6 +191,27 @@ type Sampling struct {
 	// external interfaces to list under Boundary; enable it briefly, read the
 	// breakdown, then turn it off (the metric is not cardinality-bounded).
 	BoundaryDebug bool `yaml:"boundary_debug"`
+}
+
+// TrustedNetworks names the remote networks an operator vouches for: their own
+// other sites, a private interconnect that shares a physical port with transit.
+// A flow is left out of detection when its REMOTE end — the source of incoming
+// traffic, the destination of outgoing — is inside one, so it neither counts
+// toward a threshold nor trains a baseline nor appears in an attack sample.
+//
+// It is not a filter. A mitigation started by other traffic still applies to
+// everything its route or rule matches, trusted sources included; and since a
+// source address can be forged, a flood that claims a trusted one is not seen.
+// The volume left out is exported as kapkan_engine_trusted_bytes_total and
+// kapkan_engine_trusted_packets_total so that it can be watched.
+//
+// A different axis from protected_whitelist, which names protected
+// DESTINATIONS that are never banned.
+type TrustedNetworks struct {
+	Prefixes []string `yaml:"prefixes"`
+	// ASNs are resolved to their networks through geoip.asn_database when the
+	// configuration is loaded, so a flow costs one prefix lookup either way.
+	ASNs []uint32 `yaml:"asns"`
 }
 
 // ExporterBoundary classifies the external (edge/uplink/border) interfaces of
@@ -1685,6 +1713,10 @@ func (c *Config) validate() error {
 		c.WhitelistAddrs = append(c.WhitelistAddrs, a)
 	}
 
+	if err := c.validateTrustedNetworks(); err != nil {
+		return err
+	}
+
 	if len(c.FlowSources) > 0 {
 		c.FlowSourceSet = make(map[netip.Addr]struct{}, len(c.FlowSources))
 		for _, s := range c.FlowSources {
@@ -2564,6 +2596,34 @@ func (c *Config) validateSamples() error {
 		return fmt.Errorf("samples.flows_per_attack must be in 1..500, got %d", s.FlowsPerAttack)
 	}
 	c.SampleCfg = s
+	return nil
+}
+
+// validateTrustedNetworks parses trusted_networks. A default route is refused:
+// it would switch detection off while the daemon looks healthy.
+func (c *Config) validateTrustedNetworks() error {
+	c.TrustedPrefixes = make([]netip.Prefix, 0, len(c.TrustedNetworks.Prefixes))
+	for i, s := range c.TrustedNetworks.Prefixes {
+		p, err := netip.ParsePrefix(s)
+		if err != nil {
+			return fmt.Errorf("trusted_networks.prefixes[%d]: invalid CIDR %q: %w", i, s, err)
+		}
+		if p.Addr().Is4In6() {
+			return fmt.Errorf("trusted_networks.prefixes[%d]: %q: write an IPv4 prefix in its own form", i, s)
+		}
+		if p.Bits() == 0 {
+			return fmt.Errorf("trusted_networks.prefixes[%d]: %q would switch detection off entirely", i, s)
+		}
+		c.TrustedPrefixes = append(c.TrustedPrefixes, p.Masked())
+	}
+	for i, asn := range c.TrustedNetworks.ASNs {
+		if asn == 0 {
+			return fmt.Errorf("trusted_networks.asns[%d]: must be > 0", i)
+		}
+	}
+	if len(c.TrustedNetworks.ASNs) > 0 && (!c.GeoIP.Enabled || c.GeoIP.ASNDatabase == "") {
+		return fmt.Errorf("trusted_networks.asns needs geoip.enabled and geoip.asn_database: the networks of an AS are read from it")
+	}
 	return nil
 }
 

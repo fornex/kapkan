@@ -59,6 +59,7 @@ type App struct {
 	cancel      context.CancelFunc
 	storeCancel context.CancelFunc
 	wg          sync.WaitGroup
+	trustedMu   sync.Mutex // serializes applyTrusted
 	apiErr      chan error
 }
 
@@ -96,6 +97,7 @@ func New(store *config.Store, log *slog.Logger) (*App, error) {
 		}
 	}
 	a.Engine = engine.New(store, engineOpts...)
+	a.applyTrusted()
 
 	// The mitigator, holding the data plane as its backend for `action:
 	// dataplane` rungs.

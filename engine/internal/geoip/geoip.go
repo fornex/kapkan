@@ -126,6 +126,39 @@ func (d *DB) Lookup(addr netip.Addr) (Info, bool) {
 	return info, ok
 }
 
+// ASNNetworks returns the networks the ASN database at path assigns to any of
+// asns, and how many each contributed. It walks the whole database, so it is for
+// load time, never for the flow path. It opens the file for itself instead of
+// borrowing a DB: a database replaced on disk since startup is read in its new
+// version, and the walk cannot outlive a DB closed at shutdown.
+func ASNNetworks(path string, asns []uint32) ([]netip.Prefix, map[uint32]int, error) {
+	r, err := maxminddb.Open(path)
+	if err != nil {
+		return nil, nil, fmt.Errorf("geoip: open asn database %q: %w", path, err)
+	}
+	defer func() { _ = r.Close() }()
+	found := make(map[uint32]int, len(asns))
+	for _, a := range asns {
+		found[a] = 0
+	}
+	var out []netip.Prefix
+	for res := range r.Networks() {
+		// The number alone: decoding the organization too would allocate a
+		// string for every network in the database.
+		var rec struct {
+			Number uint32 `maxminddb:"autonomous_system_number"`
+		}
+		if err := res.Decode(&rec); err != nil {
+			return nil, nil, fmt.Errorf("geoip: walk asn database: %w", err)
+		}
+		if n, want := found[rec.Number]; want {
+			found[rec.Number] = n + 1
+			out = append(out, res.Prefix())
+		}
+	}
+	return out, found, nil
+}
+
 // HasASN reports whether an ASN database is loaded. False (including for a nil
 // DB) means Lookup can never populate Info.ASN, so callers should not present a
 // per-ASN breakdown.

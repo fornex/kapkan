@@ -21,6 +21,11 @@ security-relevant.
 
 ### Config changes
 
+- **Added** `trusted_networks` (`prefixes`, `asns`): remote networks whose traffic is left out of
+  detection, in both directions. Off by default, no migration. `asns` needs `geoip.asn_database`.
+  The volume left out is in `kapkan_engine_trusted_bytes_total` and
+  `kapkan_engine_trusted_packets_total`. Install the new binary before you add the block: an older
+  one refuses the unknown key.
 - **Loosened** `thresholds` and `hostgroups[].thresholds`: `pps`, `mbps` and `flows_per_sec` are no
   longer all required. Any one limit is enough, the per-protocol ones included; 0 or absent disables
   a limit, with or without a `baseline`. No migration: existing configs mean what they meant.

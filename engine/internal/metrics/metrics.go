@@ -117,6 +117,23 @@ var (
 		Help:      "Destination hosts currently tracked in the sliding window.",
 	})
 
+	// TrustedBytes and TrustedPackets count what trusted_networks left out of
+	// detection, sampling-corrected, by direction (in|out). A source address
+	// can be forged: an alert on these is how a flood wearing a trusted one
+	// gets noticed.
+	TrustedBytes = promauto.NewCounterVec(prometheus.CounterOpts{
+		Namespace: "kapkan",
+		Subsystem: "engine",
+		Name:      "trusted_bytes_total",
+		Help:      "Sampling-corrected bytes exchanged with trusted_networks and left out of detection, by direction.",
+	}, []string{"dir"})
+	TrustedPackets = promauto.NewCounterVec(prometheus.CounterOpts{
+		Namespace: "kapkan",
+		Subsystem: "engine",
+		Name:      "trusted_packets_total",
+		Help:      "Sampling-corrected packets exchanged with trusted_networks and left out of detection, by direction.",
+	}, []string{"dir"})
+
 	// BoundaryDebugBytes is a discovery aid for interface-boundary counting,
 	// emitted only while sampling.boundary_debug is true. It reports the
 	// sampling-corrected bytes seen toward (dir=in) or from (dir=out) protected
