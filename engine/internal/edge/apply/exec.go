@@ -8,7 +8,6 @@ import (
 	"os/exec"
 	"strconv"
 	"strings"
-	"syscall"
 	"time"
 )
 
@@ -84,7 +83,7 @@ func (r SignalReloader) Reload(_ context.Context) error {
 	if err != nil {
 		return fmt.Errorf("reload: %w", err)
 	}
-	if err := p.Signal(syscall.SIGHUP); err != nil {
+	if err := p.Signal(sighup); err != nil {
 		return fmt.Errorf("reload: signal pid %d: %w", pid, err)
 	}
 	return nil
