@@ -32,7 +32,7 @@ BPF_BENCH_N ?= 300000
 
 .PHONY: build test lint bench run-dev clean console-sync schema \
 	dataplane-sync dataplane-test dataplane-bench dataplane-matrix \
-	blockrate blockrate-fixtures edge-terminator-test h3probe
+	blockrate blockrate-fixtures edge-terminator-test h3probe wasm-check
 
 # The operator console lives in the repository's top-level console/ folder; the Go
 # binary go:embeds internal/api/static. Copy console/ there before any compile
@@ -47,6 +47,12 @@ build: console-sync
 
 test: console-sync
 	go test -race -count=1 $(PKG)
+
+# kapkan-validate is internal/config compiled to js/wasm, for the browser-side
+# config builder. No other target builds it (it is all //go:build js), so a
+# Linux-only call anywhere in config's import graph breaks only this one.
+wasm-check:
+	GOOS=js GOARCH=wasm CGO_ENABLED=0 go build -o /dev/null ./cmd/kapkan-validate
 
 # GOOS values `make lint` type-checks. BOTH, always, on whichever host you are.
 #

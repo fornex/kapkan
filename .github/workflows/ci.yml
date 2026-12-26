@@ -33,6 +33,9 @@ jobs:
         run: make build
       - name: Test (race)
         run: make test
+      # The config validator also ships as js/wasm, which no step above builds.
+      - name: Build the config validator for js/wasm
+        run: make wasm-check
 
   lint:
     name: golangci-lint
