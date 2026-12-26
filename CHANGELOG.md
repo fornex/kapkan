@@ -44,6 +44,15 @@ security-relevant.
 
 ### Added
 
+- **console, Attacks:** the attacks going on are a table now, one row each, instead of cards: target,
+  direction, vector, strength against the threshold, traffic, duration and protection. A row opens
+  to show the chart with its time and volume scale, the escalation ladder and the withdraw button.
+- **console:** an attack's direction is a coloured tag with an arrow, incoming or outgoing, in both
+  Attacks tables, on the attack page and in the Overview list. The colours match the Traffic charts.
+- **console, Traffic:** the ingress and egress charts have a volume scale from zero and the time of
+  day under them, and so does the ClickHouse history chart. The
+  line breaks where nothing was measured. A host's small chart states the period
+  it covers and its highest value.
 - **notifications:** native Mattermost cards (#16). Each attack start and end, and each update
   notice, arrives as a message attachment instead of a plain-text paragraph. The sidebar is red
   when an attack starts live, amber in dry-run or when the ban was rejected, and green when the
