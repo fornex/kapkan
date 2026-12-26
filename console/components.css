@@ -27,6 +27,7 @@
 .tcard__now small { font-size: var(--t-xs); color: var(--muted); font-weight: 400; }
 .tcard__chart { height: 72px; position: relative; }
 .tcard__chart svg { width: 100%; height: 100%; display: block; }
+.tcard__foot { margin-top: 6px; font-size: 11px; line-height: 16px; color: var(--muted); }
 
 /* Edge zones table — a row opens that zone's stored history below the table,
    so the rows look and behave like it. */
@@ -624,42 +625,35 @@ textarea.input { height: auto; padding: 8px 12px; }
    does not zoom the page when it takes focus */
 .at-pick__sel { position: absolute; inset: 0; width: 100%; opacity: 0; cursor: pointer; font-size: 16px; }
 
-/* the attacks going on: a card each */
-.at-grid { display: grid; grid-template-columns: repeat(auto-fill, minmax(min(380px, 100%), 1fr)); gap: var(--s-4); margin-bottom: var(--s-4); }
-.at-card {
-  min-width: 0; display: flex; flex-direction: column; gap: var(--s-5);
-  padding: var(--s-6); border-radius: var(--r-xl); background: var(--surface); border: 1px solid var(--border);
+/* which way an attack goes: the traffic charts' own colours */
+.dir-tag {
+  display: inline-flex; align-items: center; gap: 6px; height: 28px; padding: 0 12px 0 9px; border-radius: var(--r-pill);
+  font-size: var(--t-sm); font-weight: 500; white-space: nowrap; color: var(--dir);
+  background: color-mix(in srgb, var(--dir) 14%, transparent);
 }
-.at-card__head { display: flex; align-items: flex-start; justify-content: space-between; gap: var(--s-3); }
-.at-card__id { min-width: 0; }
-.at-card__ip { font-size: 18px; line-height: 26px; font-weight: 500; overflow-wrap: anywhere; }
-.at-card__meta { font-size: var(--t-sm); line-height: 20px; color: var(--muted); }
-.at-card__vec { display: flex; flex-wrap: wrap; align-items: center; gap: 8px; }
-.at-vec {
-  display: inline-flex; align-items: center; height: 28px; padding: 0 12px; border-radius: var(--r-pill);
-  background: var(--inset); border: 1px solid var(--border); font-size: var(--t-sm); font-weight: 500;
+.atk .dir-tag { margin-top: 6px; }
+.dir-tag.is-in { --dir: var(--chart-in); }
+.dir-tag.is-out { --dir: var(--chart-out); }
+.dir-tag .ico { width: 16px; height: 16px; flex: none; }
+
+/* the attacks going on: a row each, its chart and ladder under it when opened */
+.at-live { margin-bottom: var(--s-4); }
+.at-live__table { min-width: 900px; }
+.at-row { border-top: 1px solid var(--border); }
+.at-row__main {
+  display: grid; align-items: center; gap: 16px; padding: 14px 0;
+  grid-template-columns: minmax(128px, 1.2fr) 122px minmax(120px, 1.3fr) minmax(108px, .8fr) minmax(84px, .6fr) minmax(70px, .5fr) minmax(130px, 1.1fr) 40px;
 }
-.at-card__vsub { font-size: var(--t-sm); color: var(--muted); }
-.at-card__force { display: flex; align-items: flex-end; justify-content: space-between; gap: var(--s-4); }
-.at-card__mag {
-  font-size: 44px; line-height: 48px; font-weight: 400; letter-spacing: -0.02em;
-  font-variant-numeric: tabular-nums; color: var(--text-strong);
-}
-.at-card__mag.is-attack { color: var(--active); }
-.at-card__cap { font-size: var(--t-sm); line-height: 18px; color: var(--muted); }
-.at-card__rate { text-align: right; }
-.at-card__now { font-size: 15px; line-height: 22px; font-weight: 500; }
-.at-card__thr { font-size: var(--t-xs); line-height: 18px; color: var(--muted); }
-.at-spark { position: relative; height: 64px; }
-.at-spark__bars { position: absolute; inset: 0; display: flex; align-items: flex-end; gap: 3px; }
-.at-spark__bar { flex: 1 1 0; min-width: 2px; border-radius: 2px 2px 1px 1px; background: var(--border-strong); }
-.at-spark__bar.is-attack { background: var(--active); }
-.at-spark__thr { position: absolute; left: 0; right: 0; border-top: 1px dashed var(--muted); pointer-events: none; }
-.at-spark.is-empty {
-  display: flex; align-items: center; justify-content: center; padding: 0 var(--s-4); text-align: center;
-  border: 1px dashed var(--border); border-radius: var(--r-md); font-size: var(--t-sm); color: var(--muted);
-}
-.at-card__rungs { display: flex; flex-direction: column; gap: 8px; }
+.at-row__main > * { min-width: 0; }
+.at-row__ip { font-size: 15px; line-height: 22px; font-weight: 500; text-align: left; overflow-wrap: anywhere; }
+.at-row__ip.mono { font-size: 15px; }
+.at-row__fig { font-size: 15px; line-height: 22px; font-weight: 500; }
+.at-row__fig.is-attack { color: var(--active); }
+.at-row__sub { font-size: var(--t-sm); line-height: 18px; color: var(--muted); }
+.at-row.is-open .hs-exp .ico { transform: rotate(180deg); }
+.hs-detail.at-row__detail { margin-left: 0; }
+.at-row__detail .at-chart { height: 140px; }
+.at-row__ladder { display: flex; flex-direction: column; gap: 8px; max-width: 560px; margin-top: var(--s-2); }
 .at-steps { display: flex; flex-direction: column; gap: 8px; }
 .at-steps__bars, .at-steps__names { display: grid; gap: 4px; }
 .at-steps__bar { height: 6px; border-radius: 2px; background: var(--border); }
@@ -669,7 +663,6 @@ textarea.input { height: auto; padding: 8px 12px; }
 .at-steps__names > .is-on { color: var(--text); }
 .at-rung { margin-top: 4px; font-size: var(--t-base); line-height: 20px; color: var(--muted); }
 .at-rung b { font-weight: 500; color: var(--text); }
-.at-card__acts { margin-top: auto; display: flex; flex-wrap: wrap; gap: 8px; padding-top: var(--s-4); border-top: 1px solid var(--border); }
 .at-withdraw { font-size: var(--t-sm); background: transparent; border-color: var(--active); color: var(--active); }
 .at-withdraw:hover { background: var(--active-soft); }
 .at-withdraw.is-lg { height: 44px; padding: 0 20px; font-size: var(--t-base); }
@@ -756,10 +749,15 @@ textarea.input { height: auto; padding: 8px 12px; }
 .at-chart__grid { position: absolute; left: 0; right: 0; border-top: 1px solid var(--border); pointer-events: none; }
 .at-chart__grid.is-top { top: 0; }
 .at-chart__grid.is-mid { top: 50%; }
+.at-chart__grid.is-zero { top: 100%; }
+.ax-chart { height: 150px; margin: var(--s-3) 0 var(--s-3); }
+.ax-chart .at-chart__plot svg { width: 100%; height: 100%; display: block; }
 .at-chart__grid span {
   position: absolute; right: 0; top: -8px; padding-left: 6px;
   background: var(--surface); font-size: 11px; line-height: 16px; color: var(--muted);
 }
+/* the label hides the line under it, so it takes its card's own colour */
+.tcard .at-chart__grid span, .at-row__detail .at-chart__grid span { background: var(--inset); }
 .at-chart__plot { position: absolute; top: 0; bottom: 0; left: 0; right: 64px; }
 .at-chart__bars { position: absolute; inset: 0; display: flex; align-items: flex-end; gap: 3px; }
 .at-chart__bar { flex: 1 1 0; min-width: 2px; border-radius: 2px 2px 1px 1px; background: var(--border-strong); }
@@ -846,11 +844,34 @@ textarea.input { height: auto; padding: 8px 12px; }
 .at-clip { position: fixed; left: -9999px; top: 0; width: 1px; height: 1px; opacity: 0; }
 
 @media (max-width: 899px) {
-  .at-card { padding: var(--s-4); gap: var(--s-4); }
-  .at-card__mag { font-size: 36px; line-height: 40px; }
   .at-head__title { font-size: 26px; line-height: 32px; }
 }
+/* too narrow for eight columns: a row folds into two lines, so that its button
+   is never past the edge */
+@media (max-width: 1007px) {
+  .at-live__table { min-width: 0; }
+  .at-live .hs-head { display: none; }
+  .at-row:first-child { border-top: 0; }
+  .at-row__main {
+    grid-template-columns: minmax(0, 1.3fr) minmax(0, 1fr) minmax(0, 1fr) minmax(70px, .6fr); gap: 12px 16px; padding: 16px 0;
+    grid-template-areas: "id dir prot exp" "vec force now time";
+  }
+  .at-row__id { grid-area: id; } .at-row__dir { grid-area: dir; } .at-row__vec { grid-area: vec; }
+  .at-row__force { grid-area: force; } .at-row__now { grid-area: now; }
+  .at-row__prot { grid-area: prot; } .at-row__time { grid-area: time; text-align: right; }
+  .at-row .hs-exp { grid-area: exp; justify-self: end; }
+}
+/* a phone: address and button, then the facts in pairs */
+@media (max-width: 700px) {
+  .at-row__main {
+    grid-template-columns: minmax(0, 1fr) minmax(0, 1fr); gap: 12px;
+    grid-template-areas: "id exp" "dir dir" "vec vec" "force now" "prot time";
+  }
+  .at-row__now { text-align: right; }
+}
 @media (max-width: 560px) {
+  /* five times to the second do not fit a phone: the ends and the middle stay */
+  .at-chart__axis > :nth-child(2):nth-last-child(4), .at-chart__axis > :nth-child(4):nth-last-child(2) { display: none; }
   /* the search takes the row under the title, whole */
   .view-head__actions:has(.at-search) { flex: 1 1 100%; }
   .at-search { width: 100%; }

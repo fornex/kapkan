@@ -75,10 +75,10 @@
     attackKey: null,
     atkMetric: null,
     expanded: new Set(),
-    buf: { aggIn: [], aggOut: [], aggInPps: [], aggOutPps: [], attacks: [], bans: [], hosts: [], inAttack: [], hostPps: {}, hostMbps: {},
-      ovIn: [], ovInPps: [], ovT: [], ovHot: [],
+    buf: { attacks: [], bans: [], hosts: [], inAttack: [], hostT: {}, hostPps: {}, hostMbps: {},
+      ovIn: [], ovInPps: [], ovOut: [], ovOutPps: [], ovT: [], ovHot: [],
       /* per attack: fifteen minutes of timestamped samples of its own rates,
-         for the Attacks cards and the attack page (see trackAttacks) */
+         for the Attacks rows and the attack page (see trackAttacks) */
       atk: {},
       /* per host: fifteen minutes of its traffic in buckets (see trackHosts) */
       hostHist: {}, hostBucketMs: HOST_BUCKET_MS, hostBuckets: HOST_BUCKETS },
@@ -137,15 +137,16 @@
   function pushBuf(at) {
     var s = API.getStatus(), agg = API.aggregate(), hostsData = API.getHosts().hosts;
     var b = state.buf;
-    push(b.aggIn, agg.in_mbps); push(b.aggOut, agg.out_mbps);
-    push(b.aggInPps, agg.in_pps); push(b.aggOutPps, agg.out_pps);
     push(b.attacks, s.active_attacks); push(b.bans, s.active_bans);
     push(b.hosts, hostsData.length); push(b.inAttack, s.active_attacks > 0);
     if (at) {
       pushOv(b.ovIn, agg.in_mbps); pushOv(b.ovInPps, agg.in_pps);
+      pushOv(b.ovOut, agg.out_mbps); pushOv(b.ovOutPps, agg.out_pps);
       pushOv(b.ovT, at); pushOv(b.ovHot, s.active_attacks > 0);
     }
     hostsData.forEach(function (host) {
+      /* when: 0 for a boot-time copy, which no chart may take for history */
+      push(b.hostT[host.target] || (b.hostT[host.target] = []), at || 0);
       if (!b.hostPps[host.target]) b.hostPps[host.target] = [];
       push(b.hostPps[host.target], host.rates.pps);
       if (!b.hostMbps[host.target]) b.hostMbps[host.target] = [];
@@ -185,7 +186,7 @@
     e.n = 0; e.sum = [0, 0, 0, 0, 0, 0]; e.hotIn = false; e.hotOut = false;
   }
   /* Per attack (K.atk.key), fifteen minutes of timestamped samples of its own
-     rates: what the Attacks cards and the attack page draw. The engine re-reads
+     rates: what the Attacks rows and the attack page draw. The engine re-reads
      a live attack's rates on every request, so these move with the attack. v
      is the metric that fired; pps, mbps and fps are the totals. A buffer
      starts when the attack is first seen, stops when it ends, and is dropped
@@ -203,19 +204,20 @@
     });
   }
   /* An inbound attack on a host starts with the host's last minutes from the
-     per-host buffers, so its chart shows what came before it. They are paired
-     from the end with the Overview's poll times, which the boot prefill never
-     touches; the newest host sample is this poll's own and is left to the
-     attack. Only pps and mbps are kept per host, so a metric of its own (a
-     protocol's, flows) starts at the attack. */
+     per-host buffers, so its chart shows what came before it. The boot
+     prefill's copies carry no time and are skipped, and so is anything older
+     than five minutes, kept from before the host went quiet; the newest host
+     sample is this poll's own and is left to the attack. Only pps and mbps are
+     kept per host, so a metric of its own (a protocol's, flows) starts at the
+     attack. */
   function seedAttack(a) {
     var buf = { t: [], v: [], pps: [], mbps: [], fps: [] };
     if (a.scope === "group" || a.direction === "outgoing") return buf;
-    var b = state.buf, pp = b.hostPps[a.target] || [], mb = b.hostMbps[a.target] || [], times = b.ovT;
-    var n = Math.min(pp.length, mb.length, times.length) - 1;
-    for (var i = 0; i < n; i++) {
-      var p = pp[pp.length - 1 - n + i], m = mb[mb.length - 1 - n + i];
-      buf.t.push(times[times.length - 1 - n + i]);
+    var b = state.buf, pp = b.hostPps[a.target] || [], mb = b.hostMbps[a.target] || [], times = b.hostT[a.target] || [];
+    for (var i = 0; i < times.length - 1; i++) {
+      if (!times[i] || times[times.length - 1] - times[i] > 300000) continue;
+      var p = pp[i], m = mb[i];
+      buf.t.push(times[i]);
       buf.pps.push(p); buf.mbps.push(m); buf.fps.push(null);
       buf.v.push(a.metric === "pps" ? p : a.metric === "mbps" ? m : null);
     }
@@ -540,7 +542,7 @@
          view instead of falling back to the start of the page. */
       if (had && had !== document.body && (!had.isConnected || had.closest("[hidden]"))) focusView(v);
     },
-    /* back from an attack's page: the list, with focus on that attack's card
+    /* back from an attack's page: the list, with focus on that attack's row
        when it is still there */
     backToAttacks: function () {
       var key = state.attackKey;
