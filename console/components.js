@@ -157,24 +157,44 @@
   }
 
   /* ---------- charts (hand-rolled SVG) ---------- */
-  function buildPath(values, wd, ht, pad) {
-    var n = values.length; if (n < 2) values = values.concat(values), n = values.length;
+  /* `top` fixes the scale to 0..top, for a chart whose axis is printed; without
+     it the line fills the height between its own lowest and highest value.
+     `times` (ms, one per value) places the points by time instead of by number,
+     and breaks the line where nothing was measured for longer than `gap`: a
+     straight line across an outage would be data nobody has. */
+  function buildPath(values, wd, ht, pad, top, times, gap) {
+    var n = values.length;
+    if (n < 2) { values = values.concat(values); n = values.length; times = null; }
     var mn = Math.min.apply(null, values), mx = Math.max.apply(null, values);
+    if (top) { mn = 0; mx = top; }
     if (mx === mn) { mx = mn + 1; }
-    var rng = mx - mn, innerH = ht - pad * 2, innerW = wd;
-    var pts = values.map(function (v, i) {
-      var x = (i / (n - 1)) * innerW;
-      var y = pad + innerH - ((v - mn) / rng) * innerH;
-      return [x, y];
+    var rng = mx - mn, innerH = ht - pad * 2, span = times ? times[n - 1] - times[0] : 0;
+    if (span > 0 && !gap) gap = 3 * medianStep(times);
+    var runs = [], run = null;
+    values.forEach(function (v, i) {
+      if (!run || span > 0 && times[i] - times[i - 1] > gap) runs.push(run = []);
+      run.push([(span > 0 ? (times[i] - times[0]) / span : i / (n - 1)) * wd, pad + innerH - ((v - mn) / rng) * innerH]);
     });
-    var line = pts.map(function (p, i) { return (i ? "L" : "M") + p[0].toFixed(1) + " " + p[1].toFixed(1); }).join(" ");
-    var area = line + " L" + innerW + " " + ht + " L0 " + ht + " Z";
-    return { line: line, area: area };
+    var line = "", area = "";
+    runs.forEach(function (r) {
+      /* a lone sample between two gaps still has to be seen */
+      if (r.length < 2) { var x = Math.min(r[0][0], wd * 0.995); r = [[x, r[0][1]], [x + wd * 0.005, r[0][1]]]; }
+      var d = r.map(function (p, i) { return (i ? "L" : "M") + p[0].toFixed(1) + " " + p[1].toFixed(1); }).join(" ");
+      line += d + " ";
+      area += d + " L" + r[r.length - 1][0].toFixed(1) + " " + ht + " L" + r[0][0].toFixed(1) + " " + ht + " Z ";
+    });
+    return { line: line.trim(), area: area.trim() };
+  }
+  function medianStep(times) {
+    var d = [];
+    for (var i = 1; i < times.length; i++) d.push(times[i] - times[i - 1]);
+    d.sort(function (x, y) { return x - y; });
+    return d[Math.floor(d.length / 2)] || 0;
   }
   function sparkline(values, opts) {
     opts = opts || {};
     var wd = 100, ht = opts.height || 34, color = opts.color || "var(--accent)";
-    var p = buildPath(values, wd, ht, 3);
+    var p = buildPath(values, wd, ht, 3, opts.top, opts.times);
     var el = svg("svg", { viewBox: "0 0 " + wd + " " + ht, preserveAspectRatio: "none" }, [
       opts.area !== false ? svg("path", { d: p.area, class: "spark-area" }) : null,
       svg("path", { d: p.line, class: "spark-line" })
@@ -187,9 +207,10 @@
   function areaChart(values, opts) {
     opts = opts || {};
     var wd = 300, ht = opts.height || 72, color = opts.color || "var(--chart-in)";
-    var p = buildPath(values, wd, ht, 4);
+    var p = buildPath(values, wd, ht, opts.top ? 0 : 4, opts.top, opts.times, opts.gap);
     var children = [];
-    [0.25, 0.5, 0.75].forEach(function (f) {
+    /* an axisChart draws its own lines, where its labels are */
+    if (!opts.top) [0.25, 0.5, 0.75].forEach(function (f) {
       children.push(svg("line", { x1: 0, x2: wd, y1: ht * f, y2: ht * f, class: "chart-axis" }));
     });
     if (opts.markerFrac != null) {
@@ -203,6 +224,46 @@
     el.querySelector(".spark-area").style.fill = color;
     el.querySelector(".spark-line").style.stroke = color;
     return el;
+  }
+
+  /* a round top for a scale, close above the value: 520k reads against 600k,
+     not against a million that leaves half the chart empty. Half of every top
+     prints exactly too, since the middle line is labelled: hence no 1.5 or 2.5
+     (half of 25 would print 13), and even numbers alone up to ten. */
+  var NICE = [1, 1.2, 1.6, 2, 2.4, 3, 4, 5, 6, 8, 10];
+  function niceCeil(v) {
+    if (!(v > 2)) return 2;
+    if (v <= 10) return 2 * Math.ceil(v / 2 - 1e-9);
+    var p = Math.pow(10, Math.floor(Math.log(v) / Math.LN10)), n = v / p;
+    for (var i = 0; i < NICE.length; i++) if (n <= NICE[i] + 1e-9) return Math.round(NICE[i] * p);
+    return 10 * p;
+  }
+  /* The times under a chart, spread evenly. When a short window would print
+     one of them twice, the ends alone are left: dropping just the repeat would
+     slide the others off their places. */
+  function timeAxis(texts) {
+    var twice = texts.some(function (s, i) { return texts.indexOf(s) !== i; }), a = texts[0], z = texts[texts.length - 1];
+    if (twice) texts = a === z ? [a] : [a, z];
+    return h("div", { class: "at-chart__axis mono", attrs: { "aria-hidden": "true" } }, texts.map(function (s) { return h("span", { text: s }); }));
+  }
+  /* A line chart that can be read: volume on the right, from zero to a round
+     top, and the time of day below. pts is [{t: ms, v}], oldest first; fmt
+     prints a value; label names the chart for a screen reader; gap is in ms,
+     see buildPath. */
+  function axisChart(pts, opts) {
+    var n = pts.length, max = 0;
+    pts.forEach(function (p) { if (p.v > max) max = p.v; });
+    var top = niceCeil(max * 1.02), t0 = pts[0].t, span = pts[n - 1].t - t0;
+    var clock = function (d) { return span < 240000 ? I.time(d) : I.timeShort(d); };
+    var chart = h("div", { class: "at-chart ax-chart", attrs: { role: "img",
+      "aria-label": I.t("ax.aria", { what: opts.label, d: I.duration(span / 1000), now: opts.fmt(pts[n - 1].v), max: opts.fmt(max) }) } }, [
+      h("div", { class: "at-chart__grid is-top" }, h("span", { class: "mono", text: opts.fmt(top) })),
+      h("div", { class: "at-chart__grid is-mid" }, h("span", { class: "mono", text: opts.fmt(top / 2) })),
+      h("div", { class: "at-chart__grid is-zero" }, h("span", { class: "mono", text: "0" })),
+      h("div", { class: "at-chart__plot" }, areaChart(pts.map(function (p) { return p.v; }),
+        { color: opts.color, height: 150, top: top, times: pts.map(function (p) { return p.t; }), gap: opts.gap }))
+    ]);
+    return [chart, timeAxis([0, 0.25, 0.5, 0.75, 1].map(function (q) { return clock(new Date(t0 + span * q)); }))];
   }
 
   /* ---------- ACTION / METHOD PRESENTATION ----------
@@ -398,6 +459,16 @@
   /* what an attack is on: a group's name, a carpet attack's prefix, an address */
   function targetOf(a) { return a.scope === "group" ? a.group : a.scope === "prefix" && a.prefix ? a.prefix : a.target; }
   function attackMult(a) { return a.threshold ? a.rate / a.threshold : null; }
+  /* Which way an attack goes, told apart by colour, arrow and word: an incoming
+     one is aimed at the host, an outgoing one is sent BY it, and the two call
+     for different people. The colours are the traffic charts' own. */
+  function dirTag(a) {
+    var out = a.direction === "outgoing";
+    /* the hint speaks of an address; a group or a prefix is not one */
+    var hint = a.scope === "group" || a.scope === "prefix" ? null : I.t(out ? "at.dir.out.hint" : "at.dir.in.hint");
+    return h("span", { class: "dir-tag " + (out ? "is-out" : "is-in"), attrs: { title: hint } },
+      [w.icon(out ? "arrow-up" : "arrow-down"), h("span", { text: I.label("direction", out ? "outgoing" : "incoming") })]);
+  }
   function multText(m) { return m >= 10 ? I.num(Math.round(m)) : I._nf1.format(m); }
   function startedMs(a) { return new Date(a.started_at).getTime(); }
   /* The protection an attacked address has right now: the method of its live
@@ -588,7 +659,7 @@
   w.K = {
     h: h, svg: svg, clear: clear, mount: mount, append: append,
     badge: badge, modeBadge: modeBadge, postureChip: postureChip, watchChip: watchChip, offlineChip: offlineChip,
-    sparkline: sparkline, areaChart: areaChart,
+    sparkline: sparkline, areaChart: areaChart, axisChart: axisChart, timeAxis: timeAxis, niceCeil: niceCeil,
     ladder: ladder,
     kernelRules: kernelRules, bytesFmt: bytesFmt, staleTag: staleTag, keepFocus: keepFocus, canonIP: canonIP,
     rejection: rejection, toast: toast, popover: popover, confirm: confirm, closeConfirm: closeConfirm,
@@ -598,7 +669,7 @@
     countdown: countdown, since: since, splitUnit: splitUnit, arrowBtn: arrowBtn,
     atk: {
       ACT: ACT, actName: actName, actTone: actTone, toneOf: actToneClass, chip: methodChip, targetOf: targetOf, mult: attackMult, multText: multText,
-      startedMs: startedMs, protOf: protOf, withdrawable: withdrawable, mitigating: mitigating, nextRung: nextRung, ladderFrom: ladderFrom, key: attackKey
+      startedMs: startedMs, protOf: protOf, withdrawable: withdrawable, mitigating: mitigating, nextRung: nextRung, ladderFrom: ladderFrom, key: attackKey, dirTag: dirTag
     }
   };
 })(window);

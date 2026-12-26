@@ -21,6 +21,11 @@ security-relevant.
 
 ### Config changes
 
+- **Loosened** `thresholds` and `hostgroups[].thresholds`: `pps`, `mbps` and `flows_per_sec` are no
+  longer all required. Any one limit is enough, the per-protocol ones included; 0 or absent disables
+  a limit, with or without a `baseline`. No migration: existing configs mean what they meant.
+  Install the new binary before you remove a limit: an older one refuses the file. A group with
+  neither `pps` nor `mbps` is named by `-check-config` and in the log.
 - **Added** `notify.mattermost` (`webhook_url`, optional `channel`, `username`, `footer`): a native
   Mattermost channel. No migration: existing configs are unaffected, and a Slack channel pointed at
   a Mattermost webhook keeps working as before.
@@ -48,6 +53,15 @@ security-relevant.
 
 ### Added
 
+- **console, Attacks:** the attacks going on are a table now, one row each, instead of cards: target,
+  direction, vector, strength against the threshold, traffic, duration and protection. A row opens
+  to show the chart with its time and volume scale, the escalation ladder and the withdraw button.
+- **console:** an attack's direction is a coloured tag with an arrow, incoming or outgoing, in both
+  Attacks tables, on the attack page and in the Overview list. The colours match the Traffic charts.
+- **console, Traffic:** the ingress and egress charts have a volume scale from zero and the time of
+  day under them, and so does the ClickHouse history chart. The
+  line breaks where nothing was measured. A host's small chart states the period
+  it covers and its highest value.
 - **notifications:** native Mattermost cards (#16). Each attack start and end, and each update
   notice, arrives as a message attachment instead of a plain-text paragraph. The sidebar is red
   when an attack starts live, amber in dry-run or when the ban was rejected, and green when the

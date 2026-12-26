@@ -279,10 +279,13 @@ func TestLocaleParityRegistered(t *testing.T) {
 // again while it lasts, and how XDP rules read while the kernel only
 // watches — the note, a rule's count and the total (737 + 4 = 741).
 //
+// The Attacks table and the charts' scales retired four strings and added
+// thirteen (741 − 4 + 13 = 750).
+//
 // Steering's witness (E7.4) added two members to edgeEventKind,
 // steer_changed and steer_advice (59 + 2 = 61); then the Request filters
 // view's Requested column and its advice banners added twenty en.steer*
-// strings (741 + 20 = 761) — the column and its states, the node-wide marks
+// strings (750 + 20 = 770) — the column and its states, the node-wide marks
 // for a speaker that reads none of them, the consumer's dry mode, a claim's
 // age and the "more" line, and a hint per reason an address is taken out
 // for — one plural key, edgeSteerAdvice (31 + 1 = 32 keys; in en,
@@ -298,7 +301,7 @@ func TestLocaleParityParserSelfCheck(t *testing.T) {
 		{"units", 0, 4},
 		{"plurals", 1, 32},
 		{"plurals", 0, 64},  // 32 keys × {one, other}: recentAttacks + edgeNodesUp, edgeWatchOnlyNodes, edgeReportingNodes, edgeActiveOnNodes, edgeBitingNodes + edgeH3ReadyNodes, edgeH3StillServing (E5.5) + edgeUnboundTokens (E6.7) + fourteen ov* (the Overview and its diagram) + four at* (the Attacks screens) + three mi* and hsWatched (Mitigation and Hosts) + edgeSteerAdvice (E7.4)
-		{"strings", 0, 761}, // +23: nav.nodes, col.node, nd.*; +32: nav.edge, ed.* (E4.5); +12: ed.h3* (E5.5); +34: ed.tenant/placement + nav.edgenodes + en.* (E6.7 fleet); +36: ed.hist/srcs/ev/state (E6.7 history); +34: ed.lever.* (E6.8); +4: duty.* (the duty light); −13 +18: the redesigned top bar, tabs and theme; −14 +111 +33: the redesigned Overview and its diagram; −62 +155: the Attacks screens and an attack's page; −52 +105: the Mitigation and Hosts pages; +12 +4: the redesign's review; +20: en.steer* (E7.4)
+		{"strings", 0, 770}, // +23: nav.nodes, col.node, nd.*; +32: nav.edge, ed.* (E4.5); +12: ed.h3* (E5.5); +34: ed.tenant/placement + nav.edgenodes + en.* (E6.7 fleet); +36: ed.hist/srcs/ev/state (E6.7 history); +34: ed.lever.* (E6.8); +4: duty.* (the duty light); −13 +18: the redesigned top bar, tabs and theme; −14 +111 +33: the redesigned Overview and its diagram; −62 +155: the Attacks screens and an attack's page; −52 +105: the Mitigation and Hosts pages; +12 +4: the redesign's review; −4 +13: the Attacks table and the charts' scales; +20: en.steer* (E7.4)
 		{"enums", 1, 11},
 		{"enums", 0, 73}, // +16: edgeEventKind (E6.7); +2 edgeEventKind, +4 steerVerdict, +8 steerReason (E7.4)
 		{"enumsShort", 1, 1},

@@ -1,6 +1,7 @@
 package config
 
 import (
+	"net/netip"
 	"os"
 	"strings"
 	"testing"
@@ -102,6 +103,48 @@ func TestParseAcceptsTLSClientHelloRule(t *testing.T) {
 	}
 	if m.DstPort != 443 || m.Proto != "tcp" {
 		t.Errorf("match = %+v, want proto tcp on port 443", m)
+	}
+}
+
+// TestParseAcceptsPartialThresholds: any single limit is a complete threshold
+// set, globally and in a hostgroup, and what was left out stays 0 (disabled).
+func TestParseAcceptsPartialThresholds(t *testing.T) {
+	const trio = "thresholds:\n  pps: 1000\n  mbps: 100\n  flows_per_sec: 500\n"
+	group := "\nhostgroups:\n  - name: web\n    networks: [\"203.0.113.0/26\"]\n    thresholds: "
+	for _, tt := range []struct {
+		block string
+		want  Thresholds
+		noVol bool
+	}{
+		{"{mbps: 1300}", Thresholds{Mbps: 1300}, false},
+		{"{pps: 600000}", Thresholds{PPS: 600000}, false},
+		{"{flows_per_sec: 500}", Thresholds{FlowsPerSec: 500}, true},
+		{"{udp_pps: 200000}", Thresholds{UDPPPS: 200000}, true},
+		{"{pps: 0, mbps: 1300}", Thresholds{Mbps: 1300}, false},
+	} {
+		cfg, err := Parse([]byte(strings.Replace(validBase, trio, "thresholds: "+tt.block+"\n", 1)))
+		if err != nil {
+			t.Errorf("global %s: %v", tt.block, err)
+			continue
+		}
+		if cfg.Groups[0].Thresholds != tt.want {
+			t.Errorf("global %s: resolved %+v", tt.block, cfg.Groups[0].Thresholds)
+		}
+		if got := cfg.GroupsWithoutVolumeThreshold(); (len(got) == 1 && got[0] == GlobalGroup) != tt.noVol {
+			t.Errorf("global %s: GroupsWithoutVolumeThreshold() = %v", tt.block, got)
+		}
+
+		cfg, err = Parse([]byte(validBase + group + tt.block + "\n"))
+		if err != nil {
+			t.Errorf("hostgroup %s: %v", tt.block, err)
+			continue
+		}
+		if g := cfg.GroupFor(netip.MustParseAddr("203.0.113.5")); g.Name != "web" || g.Thresholds != tt.want {
+			t.Errorf("hostgroup %s: resolved %q %+v", tt.block, g.Name, g.Thresholds)
+		}
+		if got := cfg.GroupsWithoutVolumeThreshold(); (len(got) == 1 && got[0] == "web") != tt.noVol {
+			t.Errorf("hostgroup %s: GroupsWithoutVolumeThreshold() = %v", tt.block, got)
+		}
 	}
 }
 
@@ -407,6 +450,11 @@ bgp:
 api: {listen: "127.0.0.1:8080"}
 `,
 			wantErr: "ban_window_seconds must be > 0",
+		},
+		{
+			name:    "no threshold at all",
+			yaml:    strings.Replace(validBase, "  pps: 1000\n  mbps: 100\n  flows_per_sec: 500\n", "  pps: 0\n", 1),
+			wantErr: "thresholds: set at least one threshold",
 		},
 		{
 			name:    "carpet block without any aggregate threshold",

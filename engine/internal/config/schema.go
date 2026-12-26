@@ -62,16 +62,17 @@ var numericBounds = map[string]map[string]float64{
 
 	"sampling.default_rate": {"minimum": 1},
 
-	"thresholds.pps":           {"minimum": 1},
-	"thresholds.mbps":          {"minimum": 1},
-	"thresholds.flows_per_sec": {"minimum": 1},
-
 	"ban.ttl_seconds":              {"minimum": 1},
 	"ban.unban_hysteresis_seconds": {"minimum": 0},
 	"ban.max_active_bans":          {"minimum": 1},
 	"ban.max_banned_fraction":      {"minimum": 0, "maximum": 1},
 	"ban.max_bans_per_window":      {"minimum": 0},
 	"ban.ban_window_seconds":       {"minimum": 0},
+
+	// 0 is "not watched"; that at least one is set is a rule of the block.
+	"thresholds.pps":           {"minimum": 0},
+	"thresholds.mbps":          {"minimum": 0},
+	"thresholds.flows_per_sec": {"minimum": 0},
 
 	"baseline.factor":              {"minimum": 1.5, "maximum": 100},
 	"baseline.half_life_seconds":   {"minimum": 10, "maximum": 604800},
