@@ -236,10 +236,11 @@ type exporterBoundary struct {
 	egress   bool
 }
 
-// Thresholds are per-host limits after sampling correction. The base trio
-// (pps/mbps/flows_per_sec) must be > 0 in an incoming threshold set; the
-// per-protocol limits default to 0, which disables them. Any crossed
-// threshold triggers detection (they are OR-ed).
+// Thresholds are per-host limits after sampling correction. Every limit is
+// optional and 0 (or absent) disables it, but a set must hold at least one.
+// Any crossed threshold triggers detection (they are OR-ed). A disabled limit
+// stays disabled under a learned baseline too: the baseline only tightens a
+// limit the operator set.
 type Thresholds struct {
 	PPS         uint64 `yaml:"pps" json:"pps"`
 	Mbps        uint64 `yaml:"mbps" json:"mbps"`
@@ -259,6 +260,21 @@ type Thresholds struct {
 
 // Zero reports whether no threshold is set at all.
 func (t Thresholds) Zero() bool { return t == Thresholds{} }
+
+// GroupsWithoutVolumeThreshold names the groups whose incoming thresholds set
+// neither pps nor mbps. That is legal, and deliberate for a group watched for
+// one protocol, but such a group misses every flood its remaining limits do
+// not measure — and flows_per_sec alone never fires for sFlow, which carries
+// no flow records. -check-config and the daemon log both name them.
+func (c *Config) GroupsWithoutVolumeThreshold() []string {
+	var out []string
+	for _, g := range c.Groups {
+		if g.Thresholds.PPS == 0 && g.Thresholds.Mbps == 0 {
+			out = append(out, g.Name)
+		}
+	}
+	return out
+}
 
 // Samples configures the traffic buffer used to attach flow samples to
 // attack events. Fields mirror the YAML shape; the resolved form (defaults
@@ -1712,8 +1728,8 @@ func (c *Config) validate() error {
 		}
 	}
 
-	if c.Thresholds.PPS == 0 || c.Thresholds.Mbps == 0 || c.Thresholds.FlowsPerSec == 0 {
-		return fmt.Errorf("thresholds: pps, mbps and flows_per_sec must all be > 0")
+	if c.Thresholds.Zero() {
+		return fmt.Errorf("thresholds: set at least one threshold (for example pps or mbps)")
 	}
 	if c.ThresholdsOutgoing != nil && c.ThresholdsOutgoing.Zero() {
 		return fmt.Errorf("thresholds_outgoing: set at least one threshold or remove the block")
@@ -1971,8 +1987,8 @@ func (c *Config) validateHostgroups() error {
 		th := c.Thresholds
 		if hg.Thresholds != nil {
 			th = *hg.Thresholds
-			if th.PPS == 0 || th.Mbps == 0 || th.FlowsPerSec == 0 {
-				return fmt.Errorf("hostgroups[%q]: thresholds: pps, mbps and flows_per_sec must all be > 0 (omit the block to inherit global thresholds)", hg.Name)
+			if th.Zero() {
+				return fmt.Errorf("hostgroups[%q]: thresholds: set at least one threshold (omit the block to inherit global thresholds)", hg.Name)
 			}
 		}
 

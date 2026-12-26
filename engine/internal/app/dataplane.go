@@ -76,6 +76,28 @@ func WarnUnboundAgentTokens(log *slog.Logger, cfg *config.Config) {
 	}
 }
 
+// WarnNoVolumeThreshold logs the groups that set neither a pps nor an mbps
+// threshold: legal, but a flood their other limits do not measure goes
+// undetected. Called at startup and on every reload, like the warning above.
+func WarnNoVolumeThreshold(log *slog.Logger, cfg *config.Config) {
+	if groups := cfg.GroupsWithoutVolumeThreshold(); len(groups) > 0 {
+		log.Warn("hostgroup(s) with neither a pps nor an mbps threshold: a flood that crosses none of "+
+			"their other thresholds is not detected, and flows_per_sec never fires for sFlow",
+			"groups", groups)
+	}
+}
+
+// setsFlowsThreshold reports whether any group watches flows_per_sec, in either
+// direction.
+func setsFlowsThreshold(cfg *config.Config) bool {
+	for _, g := range cfg.Groups {
+		if g.Thresholds.FlowsPerSec > 0 || (g.OutThresholds != nil && g.OutThresholds.FlowsPerSec > 0) {
+			return true
+		}
+	}
+	return false
+}
+
 // ApplyReload pushes a freshly loaded configuration into the components that
 // cannot simply re-read the store on their next tick.
 //
@@ -96,6 +118,7 @@ func (a *App) ApplyReload(cfg *config.Config) {
 	if a.Engine != nil {
 		a.applyTrusted()
 	}
+	WarnNoVolumeThreshold(a.log, cfg)
 	if a.Dataplane == nil {
 		if cfg.DataplaneEnabled() {
 			a.log.Warn("dataplane.enabled was turned on in the configuration file, but attaching " +

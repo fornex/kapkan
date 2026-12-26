@@ -77,14 +77,14 @@ protected_whitelist: # these addresses are never banned, regardless of traffic
 #     - "198.51.100.0/24"
 #   asns: [64500]
 
-thresholds: # per destination host, after sampling correction
+thresholds: # per destination host, after sampling correction. Every limit is
+  # optional (0/absent = disabled), but at least one must be set.
   pps: 80000 # packets/sec
   mbps: 1000 # megabits/sec
   flows_per_sec: 35000 # flows/sec — NOTE: only NetFlow/IPFIX exporters carry
   #   flow records. sFlow exports one sample per packet (no flow aggregation),
   #   so sFlow-sourced hosts always report flows_per_sec=0 and this threshold
-  #   never fires for them; use pps/tcp_syn_pps/udp_pps instead. The value is
-  #   still required (> 0) for the NetFlow/IPFIX case.
+  #   never fires for them; use pps/tcp_syn_pps/udp_pps instead.
   # Optional per-protocol limits, 0/absent = disabled. Any crossed limit
   # triggers (OR). tcp_syn counts pure SYNs; frag counts non-first fragments.
   # tcp_pps: 0
@@ -157,7 +157,9 @@ thresholds: # per destination host, after sampling correction
 #   - name: web # per-host detection with tighter limits
 #     networks:
 #       - "203.0.113.0/26"
-#     thresholds: # omit to inherit the global thresholds
+#     # Omit the block to inherit the global thresholds. A block that is present
+#     # replaces them whole: a limit left out here is not watched for the group.
+#     thresholds:
 #       pps: 20000
 #       mbps: 500
 #       flows_per_sec: 10000

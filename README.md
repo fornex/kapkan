@@ -106,7 +106,7 @@ key, is [kapkan.io/docs/configuration](https://kapkan.io/docs/configuration):
 | `networks` | Protected prefixes. Detection applies **only** to destinations inside these; they must not overlap. |
 | `protected_whitelist` | Addresses that are **never** banned, regardless of traffic. |
 | `trusted_networks.prefixes` / `.asns` | Optional remote networks left out of detection: traffic from them to a protected host (and, with `thresholds_outgoing`, to them) counts toward no threshold, baseline or sample. For your own other sites, or a private interconnect sharing a physical port with transit. Not a filter: a mitigation started by other traffic still applies to theirs. Source addresses can be forged, so a flood claiming a trusted one is not seen: list only what you own and watch `kapkan_engine_trusted_packets_total`. `asns` are resolved through `geoip.asn_database` at start and on every config reload; reload after you replace the file, or networks an AS gained since are not trusted. |
-| `thresholds.pps` / `.mbps` / `.flows_per_sec` | Per-destination thresholds, after sampling correction. All must be > 0. |
+| `thresholds.pps` / `.mbps` / `.flows_per_sec` | Per-destination thresholds, after sampling correction. Each is optional (0/absent disables it), but a `thresholds` block must set at least one limit, these or the per-protocol ones below. With neither `pps` nor `mbps`, `-check-config` warns: floods the remaining limits do not measure go undetected. |
 | `thresholds.tcp_pps` / `udp_pps` / `icmp_pps` / `tcp_syn_pps` / `frag_pps` (+ `_mbps` each) | Optional per-protocol thresholds; 0/absent disables. Any crossed threshold triggers (OR). `tcp_syn` counts pure SYNs (SYN set, ACK clear); `frag` counts non-first IP fragments. |
 | `thresholds_outgoing` | Optional. Enables detection of attacks **originated by** protected hosts (compromised machines). Same keys as `thresholds`, at least one must be set; absent, outgoing traffic is not even counted. |
 | `hostgroups[]` | Optional named prefix groups with their own thresholds and mitigation policy (see [Hostgroups](#hostgroups)). Each group may also set `thresholds_outgoing` and a `tenant` label (see [Multi-tenancy](#multi-tenancy)). |
@@ -169,7 +169,9 @@ Rules:
 - A host is owned by the group with the **most specific (longest) matching prefix**;
   hosts matched by no group fall back to the implicit `global` group carrying the
   top-level `thresholds`. Group prefixes must lie inside `networks`.
-- `thresholds` is optional — omitted, the group inherits the global thresholds.
+- `thresholds` is optional — omitted, the group inherits the global thresholds. A block
+  that is present **replaces the global one whole**: a limit it leaves out is not watched
+  for the group, even when the global block sets it.
 - `ban: false` keeps detection and notifications but disables automatic RTBH for the
   group's hosts (manual bans still work).
 - `calculation: total` evaluates the **sum** of the group's traffic instead of each
@@ -219,7 +221,8 @@ traffic continuously.
 The static thresholds stay as guards, and the design is poisoning-aware:
 
 - **Ceiling**: traffic above the static thresholds always triggers — a poisoned or
-  fast-grown baseline can never raise the bar above what you configured.
+  fast-grown baseline can never raise the bar above what you configured. A limit you
+  left out stays off: the baseline tightens only the limits you set.
 - **Floor**: the effective threshold never drops below `floor` — quiet hosts don't
   become hair-triggers.
 - **Frozen under attack**: attack traffic (including the hysteresis tail) never trains
