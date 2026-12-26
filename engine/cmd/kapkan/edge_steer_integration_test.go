@@ -170,8 +170,9 @@ func (c *itConsumer) served() string {
 // startSteeringNode runs kapkan edge with steering on for the node itself (no VIPs,
 // disable_ipv6, interval 1 s, recover_after 3), its :443 a TLS listener, state.json
 // present (no new-node drain), and the CLI's seams on the same kernel and probe
-// (restored at cleanup). stop is idempotent and also a cleanup.
-func startSteeringNode(t *testing.T) (cfg, listen string, logs *syncBuffer, stop func()) {
+// (restored at cleanup). consumer is edge.yaml's steering.consumer, unset
+// when empty. stop is idempotent and also a cleanup.
+func startSteeringNode(t *testing.T, consumer string) (cfg, listen string, logs *syncBuffer, stop func()) {
 	t.Helper()
 	const token = "it-agent-token"
 	doc := edgedoc.Empty()
@@ -221,8 +222,8 @@ steering:
   enabled: true
   interval_seconds: 1
   recover_after: 3
-  vips: []
-`, srv.URL, state, sockets, listen, fakeTerminator(t, "nginx version: nginx/1.26.3\n")))
+%s  vips: []
+`, srv.URL, state, sockets, listen, fakeTerminator(t, "nginx version: nginx/1.26.3\n"), steerConsumerLine(consumer)))
 	ec, err := config.LoadEdgeNode(cfg)
 	if err != nil {
 		t.Fatal(err)
@@ -280,8 +281,19 @@ steering:
 	return cfg, listen, logs, stop
 }
 
+// steerConsumerLine is edge.yaml's steering.consumer line for name, none
+// when name is empty.
+func steerConsumerLine(name string) string {
+	if name == "" {
+		return ""
+	}
+	return fmt.Sprintf("  consumer: %q\n", name)
+}
+
 func TestEdgeSteerAgainstARealNode(t *testing.T) {
-	cfg, listen, logs, stop := startSteeringNode(t)
+	// steering.consumer names the speaker's healthcheck, `it`, so -wait
+	// waits for its read.
+	cfg, listen, logs, stop := startSteeringNode(t, "it")
 	fail := func(format string, args ...any) {
 		t.Helper()
 		t.Fatalf(format+"\nthe node's log:\n%s", append(args, logs.String())...)

@@ -414,14 +414,16 @@
        unbound_agent_tokens is absent once every agent token is bound. */
     getEdgeNodes: function () {
       return request("/api/v1/edge/nodes").then(function (res) {
-        if (res.status === 403) return { ok: false, forbidden: true, total: 0, staleAfter: 15, nodes: [], unbound: [] };
+        if (res.status === 403) return { ok: false, forbidden: true, total: 0, staleAfter: 15, nodes: [], unbound: [], advice: [], unreadAfter: 30 };
         if (!res.ok) throw new Error("edge nodes -> " + res.status);
         return res.json().then(function (r) {
           return { ok: true, forbidden: false, total: r.nodes_total || 0,
             staleAfter: r.stale_after_seconds || 15, nodes: r.nodes || [],
-            unbound: r.unbound_agent_tokens || [] };
+            unbound: r.unbound_agent_tokens || [],
+            /* E7.4; an older brain sends neither, and shows no advice */
+            advice: r.steer_advice || [], unreadAfter: r.steer_unread_after_seconds || 30 };
         });
-      }).catch(function () { return { ok: false, forbidden: false, total: 0, staleAfter: 15, nodes: [], unbound: [] }; });
+      }).catch(function () { return { ok: false, forbidden: false, total: 0, staleAfter: 15, nodes: [], unbound: [], advice: [], unreadAfter: 30 }; });
     },
     /* ---- edge history (E6.6 reads; the Edge view's zone card) ----
        All three are on-demand reads with a freshness guard in app.js, never

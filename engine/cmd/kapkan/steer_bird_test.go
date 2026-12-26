@@ -1990,9 +1990,8 @@ func TestSteerBirdLooks(t *testing.T) {
 			// STATUS_LISTEN names 127.0.0.1, and kapkan edge now listens on a
 			// wildcard (edge.yaml's status_listen became 0.0.0.0:9102), which
 			// tcp6 lists as ::. A drain then is not read at all, so
-			// `kapkan edge -s drain -wait -consumer kapkan-steer-bird` cannot
-			// count it: the round holds as owner=other_address and runs no
-			// birdc.
+			// `kapkan edge -s drain -wait` cannot count it: the round holds as
+			// owner=other_address and runs no birdc.
 			r := newSteerBirdRig(t, shell, map[string]string{"DRY": "0", "STEER_MAP": a1 + "=vip1"}, map[string]string{"vip1": "down"})
 			r.answer(a1, announce(a1))
 			start(t, r, a1+"=vip1")
@@ -2568,12 +2567,13 @@ func TestSteerAnswerWireOrder(t *testing.T) {
 }
 
 // The script against a running kapkan edge, paced by the real sleep: it
-// announces, a drain with -wait -consumer kapkan-steer-bird returns once the
-// script has read it and bird follows, the undrain likewise, and with the
-// node stopped it holds. With no lockstep, no round checks its look:
+// announces, a drain with -wait returns once the script has read it and bird
+// follows (steering.consumer unset: -wait waits for kapkan-steer-bird), the
+// undrain with -wait -consumer kapkan-steer-bird likewise, and with the node
+// stopped it holds. With no lockstep, no round checks its look:
 // events.log does, every read after a look made since the read before it.
 func TestSteerBirdAgainstARealNode(t *testing.T) {
-	cfg, listen, logs, stop := startSteeringNode(t)
+	cfg, listen, logs, stop := startSteeringNode(t, "")
 	r := newSteerBirdRig(t, []string{"/bin/sh"}, map[string]string{"DRY": "0", "STEER_MAP": "node=kapkan_node", "STATUS_LISTEN": listen},
 		map[string]string{"kapkan_node": "down"})
 	// No lockstep: the real `sleep 1` paces it, through a wrapper that kills
@@ -2643,9 +2643,9 @@ exec "$F/bin/curl.fake" "$@"
 		}
 	}
 
-	code, errOut := runEdgeCLI(t, "-config", cfg, "-s", "drain", "-reason", "it", "-wait", "-consumer", "kapkan-steer-bird")
+	code, errOut := runEdgeCLI(t, "-config", cfg, "-s", "drain", "-reason", "it", "-wait")
 	if code != exitOK || !strings.Contains(errOut, "kapkan edge: node: drain read by kapkan-steer-bird at ") {
-		fail("-s drain -wait -consumer kapkan-steer-bird: code=%d stderr=%q", code, errOut)
+		fail("-s drain -wait: code=%d stderr=%q", code, errOut)
 	}
 	waitBird("down", 3*time.Second)
 	code, errOut = runEdgeCLI(t, "-config", cfg, "-s", "undrain", "-wait", "-consumer", "kapkan-steer-bird")

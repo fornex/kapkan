@@ -20,8 +20,9 @@ package node
 // with defer: a panic that net/http or a tick recovers with a lock held would
 // wedge a live node, and systemd never restarts a live process. Nothing is
 // encoded under readsMu. The order is n.mu before readsMu, never the other
-// way (E7.4's report holds n.mu and reads SteeringStatus), and the sampler
-// never takes renderMu, which is held through `nginx -t`.
+// way (a caller holding n.mu may read SteeringStatus; the report reads it
+// after releasing n.mu), and the sampler never takes renderMu, which is held
+// through `nginx -t`.
 
 import (
 	"context"
@@ -110,6 +111,10 @@ type sampler struct {
 
 	// snap is the last tick's verdicts; immutable once stored.
 	snap atomic.Pointer[steerSnapshot]
+	// startedAt is SteeringStatus.StartedAt, nil until Run sets it
+	// (markStarted). An atomic: Node.SteeringStatus may be called while Run
+	// starts.
+	startedAt atomic.Pointer[time.Time]
 
 	// readsMu guards readers — each target's readers, newest first — and
 	// latest, the newest stamp of any target.
@@ -252,6 +257,17 @@ func (n *Node) runSteering(ctx context.Context) (err error) {
 	n.steer.start()
 	n.steer.loop(ctx)
 	return nil
+}
+
+// markStarted records when steering started (SteeringStatus.StartedAt), in
+// UTC. Run calls it once, after its startup and before the reporter and the
+// status listener exist; runSteering does not, so a start that panics still
+// leaves it. Every reader is in memory and none has read a verdict before
+// /steer answers, so the brain ages from this instant, which every report
+// carries, an address the speaker has not read since.
+func (s *sampler) markStarted(now time.Time) {
+	t := now.UTC()
+	s.startedAt.Store(&t)
 }
 
 // start loads state.json (or arms the first entry), builds the automata and
@@ -1068,7 +1084,7 @@ func (s *sampler) answer(snap *steerSnapshot, key string, now time.Time) SteerAn
 // SteeringStatus is /healthz's steering object, from the last tick's snapshot
 // and the readers: {"enabled":false} when steering is off. Reading it stamps
 // nothing, and it takes readsMu only — never n.mu — so a caller holding n.mu
-// (E7.4's report) may call it.
+// may call it.
 func (n *Node) SteeringStatus() SteeringStatus {
 	if n.steer == nil {
 		return SteeringStatus{}
@@ -1080,6 +1096,9 @@ func (s *sampler) status(now time.Time) SteeringStatus {
 	snap := s.snap.Load()
 	readers, latest := s.readersCopy()
 	st := SteeringStatus{Enabled: true, IntervalSeconds: int(s.interval / time.Second)}
+	if t := s.startedAt.Load(); t != nil {
+		st.StartedAt = *t
+	}
 	if snap != nil {
 		st.At = snap.at.UTC()
 		if snap.nodeDrain != nil {

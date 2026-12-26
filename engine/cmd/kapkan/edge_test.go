@@ -328,9 +328,11 @@ quic:
 	}
 
 	// Steering maps one to one: the switch, the damping exactly as
-	// SteerConfig gives it, and the VIPs as validate parsed them (unmapped,
-	// in file order). Absent, it is off with steer's defaults and no VIP.
-	if opt := edgeNodeOptions(def, "tok", nil, slog.New(slog.DiscardHandler)); opt.Steering.Enabled || opt.Steering.Config != steer.DefaultConfig() || opt.Steering.VIPs != nil {
+	// SteerConfig gives it, the VIPs as validate parsed them (unmapped, in
+	// file order) and the speaker's reader name. Absent, it is off with
+	// steer's defaults, no VIP and no name (the node then counts the shipped
+	// consumer's reads).
+	if opt := edgeNodeOptions(def, "tok", nil, slog.New(slog.DiscardHandler)); opt.Steering.Enabled || opt.Steering.Config != steer.DefaultConfig() || opt.Steering.VIPs != nil || opt.Steering.Consumer != "" {
 		t.Fatalf("an absent steering block: %+v", opt.Steering)
 	}
 	sc, err := config.ParseEdgeNode([]byte(edgeTestYAML + `status_listen: 127.0.0.1:9102
@@ -343,6 +345,7 @@ steering:
   hold_down:
     min_seconds: 3
     max_seconds: 120
+  consumer: my-bird
   vips: ["::ffff:192.0.2.10", "2001:db8::10"]
 `))
 	if err != nil {
@@ -356,5 +359,8 @@ steering:
 	vips := []netip.Addr{netip.MustParseAddr("192.0.2.10"), netip.MustParseAddr("2001:db8::10")}
 	if !slices.Equal(opt.Steering.VIPs, vips) || !slices.Equal(opt.Steering.VIPs, sc.Steering.VIPAddrs) {
 		t.Fatalf("steering.vips: %v, want %v", opt.Steering.VIPs, vips)
+	}
+	if opt.Steering.Consumer != "my-bird" {
+		t.Fatalf("steering.consumer: %q, want my-bird", opt.Steering.Consumer)
 	}
 }

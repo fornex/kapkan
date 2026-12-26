@@ -15,6 +15,7 @@
       edgeH3ReadyNodes: {"one": "#/{n} ready", "other": "#/{n} ready"},
       edgeH3StillServing: {"one": "# node still serving", "other": "# nodes still serving"},
       edgeUnboundTokens: {"one": "# agent token is not bound to a node ({t}) — it may poll and report as any node in the fleet.", "other": "# agent tokens are not bound to a node ({t}) — each may poll and report as any node in the fleet."},
+      edgeSteerAdvice: {"one": "{a}: {k} of # node asks its speaker to “{v}” ({r}): {nodes}. Advice only: Kapkan changes nothing.", "other": "{a}: {k} of # nodes ask their speakers to “{v}” ({r}): {nodes}. Advice only: Kapkan changes nothing."},
       ovHeroTargets: {"one": "# address under attack", "other": "# addresses under attack"},
       ovHeroAttacks: {"one": "# attack in progress", "other": "# attacks in progress"},
       ovCalmHosts: {"one": "# host", "other": "# hosts"},
@@ -824,7 +825,27 @@
       "en.cert.title.noissuer": "Expires {t}",
       "en.nocerts": "none held",
       "en.unbound.link": "How to bind a token",
-      "en.reportnote": "Liveness, the bound tokens and the placement scope come from the brain (the zones poll is the only liveness signal). Version, terminator, HTTP/3 and certificates are the node's own report — shown as claims, never used for decisions.",
+      "en.reportnote": "Liveness, the bound tokens and the placement scope come from the brain (the zones poll is the only liveness signal). Version, terminator, HTTP/3, certificates and Requested are the node's own report — shown as claims, never used for decisions. Requested is what the node asks its own BGP speaker to do, never what a router carries.",
+      "en.steer": "Requested (reported)",
+      "en.steer.off": "steering off",
+      "en.steer.node": "this node",
+      "en.steer.nodes": "the nodes' own verdict (no steering.vips)",
+      "en.steer.unread": "not read",
+      "en.steer.unread.title": "The speaker's consumer has not read this verdict for over {s} s, so nothing acts on it. Check that the consumer runs and reads this address.",
+      "en.steer.never": "never read",
+      "en.steer.never.title": "The speaker's consumer has not read this verdict since kapkan edge started. Check that the consumer runs, reads this address and reads it under the name steering.consumer gives (kapkan-steer-bird when it is unset).",
+      "en.steer.unread.all": "none read",
+      "en.steer.unread.all.title": "The speaker's consumer has read none of this node's verdicts for over {s} s, so nothing acts on them. Check that the consumer runs.",
+      "en.steer.never.all.title": "The speaker's consumer has read none of this node's verdicts since kapkan edge started. Check that the consumer runs and reads under the name steering.consumer gives (kapkan-steer-bird when it is unset).",
+      "en.steer.dry.title": "The speaker's consumer on this node runs watch-only (dry): it logs what it would do and changes nothing.",
+      "en.steer.readby": "read by {c} {t}",
+      "en.steer.stale": "as reported {t}",
+      "en.steer.more": "+{n} more",
+      "en.steer.hint.refused": "Look for what stopped the terminator on all of them: a package upgrade, a configuration push, a restart.",
+      "en.steer.hint.not_tls": "Look for a listener configuration they share: something answers on :443 without TLS.",
+      "en.steer.hint.unbound": "Look for a network change they share: the address is no longer on those boxes.",
+      "en.steer.hint.drained": "An operator's drain: check that it is meant for all of them (kapkan edge -s undrain lifts it on a node).",
+      "en.steer.hint.new_node": "New nodes enter once every zone has a certificate; the first node of a new address needs kapkan edge -s undrain -force.",
 
       "nd.noreport": "no report",
       "nd.lastseen": "Last poll",
@@ -838,9 +859,9 @@
       banState: { active: "Active", withdrawn: "Withdrawn", rejected: "Rejected" },
       action: { dataplane: "In-kernel drop (XDP)", none: "Alert only", flowspec: "FlowSpec drop / rate-limit", divert: "Divert to scrubbing", blackhole: "Blackhole (RTBH)" },
       calc: { per_host: "Per host", total: "Group total" },
-      /* the sixteen edge-history event kinds (E6.7). An enum, not sixteen
-         strings, so a kapkan newer than this console renders a seventeenth
-         kind as its raw name instead of dropping the row. */
+      /* the edge-history event kinds (E6.7, E7.4). An enum, not strings, so a
+         kapkan newer than this console renders a kind it does not know as its
+         raw name instead of dropping the row. */
       edgeEventKind: {
         node_alive: "Node up",
         node_lost: "Node lost",
@@ -857,8 +878,12 @@
         challenge_started: "Challenge started",
         challenge_ended: "Challenge ended",
         clock_skew: "Clock skew",
-        report_truncated: "Report truncated"
+        report_truncated: "Report truncated",
+        steer_changed: "Speaker request changed",
+        steer_advice: "Common-cause advice"
       },
+      steerVerdict: { announce: "announce", withdraw: "withdraw", drain: "drain", unknown: "hold" },
+      steerReason: { ok: "answers TLS", refused: "nothing listens on :443", not_tls: "not TLS on :443", unbound: "address not on this box", drained: "drained by the operator", new_node: "new node, first entry pending", starting: "starting", stale: "no fresh verdict" },
       attackType: {
         ntp_amplification: "NTP amplification",
         dns_amplification: "DNS amplification",

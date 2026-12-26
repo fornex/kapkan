@@ -142,6 +142,13 @@ func TestEdgeSteeringRejects(t *testing.T) {
 		{"fail_after above fail_window", "", "  fail_after: 6\n  fail_window: 5\n", "steering: steer: fail_after 6 exceeds fail_window 5"},
 		{"hold_down.max_seconds above the ceiling", "", "  hold_down:\n    max_seconds: 601\n", "steering: steer: hold_down max 10m1s exceeds the 10m0s ceiling"},
 		{"hold_down.min_seconds above max", "", "  hold_down:\n    min_seconds: 70\n    max_seconds: 60\n", "steering: steer: hold_down min 1m10s exceeds hold_down max 1m0s"},
+		// steering.consumer is a name the node records as given (GET
+		// /steer?consumer=): never one it stores as invalid, nor one of the two
+		// it gives the readers it cannot name.
+		{"a consumer that starts with a dash", "", "  consumer: -bird\n", `steering.consumer "-bird" is not a reader name: a letter or a digit, then up to 63 letters, digits, '.', '_' or '-'`},
+		{"a consumer of 65 characters", "", "  consumer: " + strings.Repeat("a", 65) + "\n", "is not a reader name"},
+		{"consumer anonymous", "", "  consumer: anonymous\n", `steering.consumer "anonymous" is reserved: kapkan edge records an unnamed reader as anonymous and a badly named one as invalid`},
+		{"consumer invalid", "", "  consumer: invalid\n", `steering.consumer "invalid" is reserved`},
 		{"a misspelled key", "", "  intervall_seconds: 2\n", "field intervall_seconds not found"},
 	}
 	for _, c := range bounds {
@@ -208,6 +215,39 @@ func TestEdgeSteeringAccepts(t *testing.T) {
 				t.Fatalf("VIPAddrs %v, want %v", e.Steering.VIPAddrs, want)
 			}
 		})
+	}
+}
+
+// TestEdgeSteeringConsumer pins steering.consumer as parsed: absent it is
+// empty — the node then counts the shipped consumer's reads — and a name is
+// kept as given, with the block off or on.
+func TestEdgeSteeringConsumer(t *testing.T) {
+	for name, y := range map[string]string{
+		"no steering block":       edgeYAML,
+		"a block without the key": edgeYAML + steeringListen + "steering:\n  enabled: true\n",
+	} {
+		e, err := ParseEdgeNode([]byte(y))
+		if err != nil {
+			t.Fatalf("%s: %v", name, err)
+		}
+		if e.Steering.Consumer != "" {
+			t.Fatalf("%s: consumer %q, want empty", name, e.Steering.Consumer)
+		}
+	}
+	for _, consumer := range []string{"kapkan-steer-bird", "my-bird.1"} {
+		for _, on := range []bool{false, true} {
+			y := edgeYAML + "steering:\n  consumer: " + consumer + "\n"
+			if on {
+				y = edgeYAML + steeringListen + "steering:\n  enabled: true\n  consumer: " + consumer + "\n"
+			}
+			e, err := ParseEdgeNode([]byte(y))
+			if err != nil {
+				t.Fatalf("consumer %s, enabled=%v: %v", consumer, on, err)
+			}
+			if e.Steering.Consumer != consumer {
+				t.Fatalf("consumer %s, enabled=%v: parsed %q", consumer, on, e.Steering.Consumer)
+			}
+		}
 	}
 }
 

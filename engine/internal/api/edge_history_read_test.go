@@ -337,9 +337,9 @@ func TestEdgeHistorySourcesAndEvents(t *testing.T) {
 		t.Fatalf("kind=meteor = %d %s, want 400", rec.Code, rec.Body.String())
 	}
 	// Every documented kind is accepted and reaches the query; the list is
-	// the sixteen kapkan.io/docs/api names.
-	if len(edgeEventKindList) != 16 {
-		t.Fatalf("edgeEventKindList has %d kinds, kapkan.io/docs/api lists 16", len(edgeEventKindList))
+	// the eighteen kapkan.io/docs/api names.
+	if len(edgeEventKindList) != 18 {
+		t.Fatalf("edgeEventKindList has %d kinds, kapkan.io/docs/api lists 18", len(edgeEventKindList))
 	}
 	for _, kind := range edgeEventKindList {
 		if rec := getWith(h, "/api/v1/edge/events?kind="+kind, "op-secret"); rec.Code != http.StatusOK || fq.gotEvent.Kind != kind {

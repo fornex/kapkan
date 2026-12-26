@@ -718,6 +718,34 @@ func TestReportCertificateListIsBounded(t *testing.T) {
 	}
 }
 
+// The report states the node's report interval in whole seconds, rounded up:
+// the brain lets the node's steering claim stand three of it.
+func TestReportStatesItsInterval(t *testing.T) {
+	brain := &fakeBrain{}
+	srv := httptest.NewServer(brain)
+	defer srv.Close()
+	for _, c := range []struct {
+		interval time.Duration
+		want     int
+	}{
+		{0, 10}, // the default
+		{100 * time.Millisecond, 1},
+		{1500 * time.Millisecond, 2},
+		{300 * time.Second, 300},
+	} {
+		state, sockets := shortDirs(t)
+		opt := baseOptions(srv, state, sockets, &fakeTester{}, &fakeReloader{})
+		opt.ReportInterval = c.interval
+		n, err := New(opt)
+		if err != nil {
+			t.Fatal(err)
+		}
+		if got := n.report().ReportIntervalSeconds; got != c.want {
+			t.Errorf("report interval %s: the report states %d s, want %d", c.interval, got, c.want)
+		}
+	}
+}
+
 // The terminator-liveness check follows the pid file.
 func TestTerminatorLiveness(t *testing.T) {
 	brain := &fakeBrain{}

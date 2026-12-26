@@ -430,6 +430,15 @@ type EdgeReport struct {
 	// went — after every zone's per-source detail and the certificates).
 	Zones          []EdgeReportZone `json:"zones,omitempty"`
 	ZonesTruncated int              `json:"zones_truncated,omitempty"`
+	// Steering is the node's steering claim (E7.4, edge_steer_wire.go): what it
+	// asks its own BGP speaker to do with each steered address. Never cut to
+	// fit the body limit, never read to decide anything.
+	Steering *EdgeReportSteering `json:"steering,omitempty"`
+	// ReportIntervalSeconds is the node's report cadence
+	// (controller.report_interval_seconds, rounded up to whole seconds): the
+	// steering witness lets the node's claim stand three of it
+	// (edge_steer.go). Absent from a node older than E7.4.
+	ReportIntervalSeconds int `json:"report_interval_seconds,omitempty"`
 }
 
 // The report's zone-level challenge mode, as the zones file (or the brain)
@@ -607,6 +616,11 @@ type edgeReportStore struct {
 type storedEdgeReport struct {
 	report EdgeReport
 	at     time.Time
+	// gap is how long after the node's previous report on this brain this
+	// one came: its cadence as the brain sees it, zero for its first. The
+	// steering witness ages a claim by it when the report states no interval
+	// (edge_steer.go).
+	gap time.Duration
 }
 
 // put stores the node's report and returns the one it replaces (the history's
@@ -618,7 +632,11 @@ func (st *edgeReportStore) put(name string, r EdgeReport, at time.Time) (prev Ed
 		st.reports = make(map[string]storedEdgeReport)
 	}
 	old, had := st.reports[name]
-	st.reports[name] = storedEdgeReport{report: r, at: at}
+	var gap time.Duration
+	if had {
+		gap = at.Sub(old.at)
+	}
+	st.reports[name] = storedEdgeReport{report: r, at: at, gap: gap}
 	return old.report, had
 }
 
@@ -627,6 +645,14 @@ func (st *edgeReportStore) get(name string) (EdgeReport, time.Time, bool) {
 	defer st.mu.Unlock()
 	s, ok := st.reports[name]
 	return s.report, s.at, ok
+}
+
+// entry is the node's stored report with when it came and the gap before it.
+func (st *edgeReportStore) entry(name string) (storedEdgeReport, bool) {
+	st.mu.Lock()
+	defer st.mu.Unlock()
+	s, ok := st.reports[name]
+	return s, ok
 }
 
 // handleEdgeNodeReport stores an edge node's self-report. 404 for a node the
@@ -667,7 +693,11 @@ func (s *Server) handleEdgeNodeReport(w http.ResponseWriter, r *http.Request) {
 	if had {
 		base = &prev
 	}
-	s.edgeHist.observe(s.store.Get(), name, base, rep, now)
+	cfg := s.store.Get()
+	s.edgeHist.observe(cfg, name, base, rep, now)
+	// The steering witness (edge_steer.go): the common-cause advice over every
+	// node's latest claim. Map work, a log line, a non-blocking enqueue.
+	s.edgeSteerEvaluate(cfg, now)
 	w.WriteHeader(http.StatusNoContent)
 }
 
@@ -764,6 +794,16 @@ type EdgeNodesDoc struct {
 	// while nodes are configured — each a fleet-wide credential the operator
 	// should bind (edge-spec §9 risk 6). Absent when every agent is bound.
 	UnboundAgentTokens []string `json:"unbound_agent_tokens,omitempty"`
+	// SteerAdvice is the common-cause advice in force (E7.4), sorted by
+	// address, verdict and reason; empty after a brain start until every
+	// node has reported and 30 s have passed, or, while a node has not,
+	// until 2 minutes have passed and, since the first report, 30 s past
+	// the longest report interval a node states (at most an hour). At most
+	// 128 per configured node, and 256 for fewer than two: past that, new
+	// advice is not raised until older advice clears.
+	SteerAdvice []EdgeSteerAdvice `json:"steer_advice,omitempty"`
+	// SteerUnreadAfterSeconds is the reading behind nodes[].steering.unread.
+	SteerUnreadAfterSeconds int `json:"steer_unread_after_seconds"`
 }
 
 // EdgeNodeStatus is one node in EdgeNodesDoc.
@@ -788,6 +828,10 @@ type EdgeNodeStatus struct {
 	// Report is the node's last self-report, VERBATIM and advisory.
 	Report     *EdgeReport `json:"report,omitempty"`
 	ReportedAt string      `json:"reported_at,omitempty"`
+	// Steering is the brain's reading of Report.Steering (E7.4): the requested
+	// column, the unread warning and the stale mark. Absent when the last
+	// report has none.
+	Steering *EdgeSteerStatus `json:"steering,omitempty"`
 }
 
 // handleEdgeNodes serves the edge-node inventory. Unscoped tokens only, as the
@@ -799,7 +843,9 @@ func (s *Server) handleEdgeNodes(w http.ResponseWriter, r *http.Request) {
 	}
 	cfg := s.store.Get()
 	staleAfter := edgeStaleAfter(cfg)
-	doc := EdgeNodesDoc{StaleAfterSeconds: int(staleAfter / time.Second), Nodes: []EdgeNodeStatus{}}
+	now := time.Now()
+	doc := EdgeNodesDoc{StaleAfterSeconds: int(staleAfter / time.Second), Nodes: []EdgeNodeStatus{},
+		SteerUnreadAfterSeconds: int(edgeSteerUnreadAfter / time.Second)}
 	// Named whenever there are nodes to bind to — scrubbing ones included, so a
 	// scrub-only fleet reads it here too, as the authentication guide promises.
 	doc.UnboundAgentTokens = cfg.UnboundAgentTokens()
@@ -830,13 +876,15 @@ func (s *Server) handleEdgeNodes(w http.ResponseWriter, r *http.Request) {
 			if !lastSeen.IsZero() {
 				ns.LastSeen = lastSeen.UTC().Format(time.RFC3339)
 			}
-			if rep, at, ok := s.edgeReports.get(n.Name); ok {
-				rr := rep
+			if e, ok := s.edgeReports.entry(n.Name); ok {
+				rr := e.report
 				ns.Report = &rr
-				ns.ReportedAt = at.UTC().Format(time.RFC3339)
+				ns.ReportedAt = e.at.UTC().Format(time.RFC3339)
+				ns.Steering = edgeSteerStatusOf(e, now)
 			}
 			doc.Nodes = append(doc.Nodes, ns)
 		}
 	}
+	doc.SteerAdvice = s.edgeSteer.advice()
 	writeJSON(w, http.StatusOK, doc)
 }

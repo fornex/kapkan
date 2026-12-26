@@ -23,6 +23,11 @@ type Steering struct {
 	// VIPs are the steered addresses, unmapped and zone-less, in edge.yaml's
 	// order; empty means the node's implicit target (steer.NodeTarget).
 	VIPs []netip.Addr
+	// Consumer is edge.yaml's steering.consumer: the reader name the
+	// operator's speaker reads GET /steer under. The self-report counts that
+	// name's reads alone; empty counts SteerConsumerBird's
+	// (report_steering.go).
+	Consumer string
 	// Proc and Prober read the kernel and probe :443. Their zero values are
 	// the host's /proc and the production probe; tests replace them.
 	Proc   steer.Proc
@@ -120,20 +125,27 @@ type SteerReader struct {
 // Every list in it is bounded (64 targets, 8 readers each, 10 missing zones)
 // and every string too, yet the whole object is /healthz's, never a
 // report's: at those bounds, every target with its inputs and readers, it is
-// several times the 64 KiB the brain accepts in a report. E7.4 copies a
-// subset of it, field for field: enabled, drained, targets → vips (target →
-// address, verdict, reason, since, rejoin_at, hold_down.level → flaps),
-// consumed_at, and consumer's name and dry. Inputs, readers, first_entry,
-// at and interval_seconds stay on /healthz.
+// several times the 64 KiB the brain accepts in a report. The self-report
+// (report_steering.go) copies a named subset of it — enabled, started_at,
+// drained, and per target its address, verdict, reason, since, rejoin_at
+// and hold-down level — and counts only the reads of the speaker's name
+// (steering.consumer, kapkan-steer-bird when unset), never this object's
+// ConsumedAt and Consumer, which any reader moves. Inputs, the other
+// readers, first_entry, at and interval_seconds stay on /healthz.
 type SteeringStatus struct {
-	Enabled         bool             `json:"enabled"`
-	IntervalSeconds int              `json:"interval_seconds,omitempty"`
-	At              time.Time        `json:"at,omitzero"`           // the last tick
-	Drained         *SteerDrain      `json:"drained,omitempty"`     // node-wide: the operator's node drain, or new_node
-	FirstEntry      *SteerFirstEntry `json:"first_entry,omitempty"` // while not known done
-	Targets         []SteerAnswer    `json:"targets,omitempty"`     // config order, Readers filled
-	ConsumedAt      time.Time        `json:"consumed_at,omitzero"`  // the latest read of any target
-	Consumer        *SteerReader     `json:"consumer,omitempty"`    // who made it
+	Enabled         bool `json:"enabled"`
+	IntervalSeconds int  `json:"interval_seconds,omitempty"`
+	// StartedAt is when Run started steering, before the first report and
+	// before /steer answered anyone: no reader read a verdict earlier, so the
+	// brain ages from it an address the speaker has not read since. Zero
+	// until then.
+	StartedAt  time.Time        `json:"started_at,omitzero"`
+	At         time.Time        `json:"at,omitzero"`           // the last tick
+	Drained    *SteerDrain      `json:"drained,omitempty"`     // node-wide: the operator's node drain, or new_node
+	FirstEntry *SteerFirstEntry `json:"first_entry,omitempty"` // while not known done
+	Targets    []SteerAnswer    `json:"targets,omitempty"`     // config order, Readers filled
+	ConsumedAt time.Time        `json:"consumed_at,omitzero"`  // the latest read of any target
+	Consumer   *SteerReader     `json:"consumer,omitempty"`    // who made it
 }
 
 // SteerFirstEntry is the first entry's progress (steer.FirstEntry), bounded

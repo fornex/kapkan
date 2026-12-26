@@ -99,7 +99,7 @@
        BOTH edge views: the Edge nodes table renders all of it, the Edge
        view's HTTP/3 cell only each node's terminator.h3. Unscoped-only, so
        `forbidden` is a first-class state rather than an error. */
-    edgeInv: { loading: false, fetchedAt: 0, ok: false, forbidden: false, total: 0, staleAfter: 15, list: [], unbound: [] },
+    edgeInv: { loading: false, fetchedAt: 0, ok: false, forbidden: false, total: 0, staleAfter: 15, list: [], unbound: [], advice: [], unreadAfter: 30 },
     /* which tenant's zones the Edge view shows; "" is every tenant */
     edgeTenant: savedTenant(),
     /* one zone's stored history (E6.7): opened by clicking a zone row, closed
@@ -725,6 +725,7 @@
         n.ok = r.ok; n.forbidden = !!r.forbidden;
         n.total = r.total; n.staleAfter = r.staleAfter;
         n.list = r.nodes; n.unbound = r.unbound || [];
+        n.advice = r.advice || []; n.unreadAfter = r.unreadAfter || 30;
         if (state.view === "edgenodes" || state.view === "edge") renderView();
       });
     },

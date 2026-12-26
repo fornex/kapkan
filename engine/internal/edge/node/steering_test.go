@@ -989,8 +989,14 @@ func TestSteerStartPanicIsRecovered(t *testing.T) {
 	if st := r.n.Status(); st.Steering == nil || !st.Steering.Enabled || !st.Healthy {
 		t.Fatalf("Status after the start panic: %+v", st)
 	}
-	if code, _, body := getHealthz(t, r.addr); code != http.StatusOK {
+	code, health, body := getHealthz(t, r.addr)
+	if code != http.StatusOK {
 		t.Fatalf("/healthz %d after the start panic: %s", code, body)
+	}
+	// Run records the start of steering, not the steering goroutine: a start
+	// that panics still leaves it on /healthz.
+	if health.Steering == nil || health.Steering.StartedAt.IsZero() || !strings.Contains(body, `"started_at":"`) {
+		t.Fatalf("/healthz after the start panic carries no start of steering: %s", body)
 	}
 	conn, err := net.Dial("unix", filepath.Join(r.sockets, "edge-decide.sock"))
 	if err != nil {

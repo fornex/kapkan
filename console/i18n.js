@@ -14,6 +14,12 @@
   ];
   var STORE_KEY = "kapkan.locale";
 
+  /* o's own property k, or undefined: never one found up the prototype
+     chain, so a key such as "constructor" or "__proto__" reads as missing */
+  function own(o, k) {
+    return o != null && Object.prototype.hasOwnProperty.call(o, k) ? o[k] : undefined;
+  }
+
   var I = {
     locale: "en",
     available: AVAILABLE,
@@ -61,19 +67,19 @@
       return s;
     },
 
-    /* translate an enum value (attack type, metric, action, state...) */
+    /* translate an enum value (attack type, metric, action, state...). The
+       value may be a node's word, passed on by the brain as claimed (a
+       steering verdict or reason), so a catalog's enum group is read by own
+       property only, in this locale and then in en: "constructor" or
+       "__proto__" has no label and comes back as given. */
     label: function (cat, key) {
-      var c = this._cat();
-      var m = c.enums && c.enums[cat];
-      var v = m && m[key];
-      if (v == null) { var e = this._en().enums[cat]; v = e && e[key]; }
+      var v = own(own(this._cat().enums, cat), key);
+      if (v == null) v = own(own(this._en().enums, cat), key);
       return v != null ? v : key;
     },
     /* short label variant (for tight widths, e.g. ladder rungs) */
     labelShort: function (cat, key) {
-      var c = this._cat();
-      var m = c.enumsShort && c.enumsShort[cat];
-      var v = m && m[key];
+      var v = own(own(this._cat().enumsShort, cat), key);
       if (v != null) return v;
       return this.label(cat, key);
     },

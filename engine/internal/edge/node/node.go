@@ -553,6 +553,14 @@ func (n *Node) Run(ctx context.Context) error {
 			}
 		})
 	}
+	// Steering's start: after the startup above (the terminator probe, the
+	// recovery, the cached document's apply), so a slow startup does not use
+	// up the 30 s the brain gives an address its speaker has never read; and
+	// before the reporter and the status listener exist, so every report
+	// carries it and no reader can have read a verdict earlier.
+	if n.steer != nil {
+		n.steer.markStarted(time.Now())
+	}
 	spawn("poller", func(ctx context.Context) error { p.Run(ctx); return nil })
 	spawn("reporter", n.reportLoop)
 	if n.certs != nil {
@@ -844,6 +852,9 @@ func (n *Node) buildReport() api.EdgeReport {
 		Version:   buildinfo.Version(),
 		DryRun:    n.opt.DryRun,
 		ZonesETag: n.renderedETag,
+		// The brain ages the steering claim by the node's cadence; rounded up,
+		// so an interval under a second (tests) states one.
+		ReportIntervalSeconds: int((n.opt.ReportInterval + time.Second - 1) / time.Second),
 		Terminator: &api.EdgeReportTerminator{
 			Kind: n.term.Kind, Version: n.term.Version,
 			Generation: n.last.Generation, TestOK: n.last.TestOK, TestError: n.last.TestError,
@@ -853,6 +864,9 @@ func (n *Node) buildReport() api.EdgeReport {
 	}
 	rep.Zones = n.reportZones(time.Now())
 	n.mu.Unlock()
+	// Steering's block, from the sampler's own snapshot: SteeringStatus takes
+	// its readers' lock only, never n.mu.
+	rep.Steering = steerReportOf(n.SteeringStatus(), SteerSpeaker(n.opt.Steering.Consumer), time.Now())
 	if n.certs != nil {
 		for _, c := range n.certs.Inventory() {
 			rep.Certs = append(rep.Certs, api.EdgeReportCert{Zone: c.Zone, NotAfter: c.NotAfter, Issuer: c.Issuer})
@@ -877,7 +891,9 @@ func (n *Node) report() api.EdgeReport {
 // cut counted; then the terminator's h3 zone-name lists (bare names, the
 // least valuable bytes); then certificate entries from the (zone-sorted) tail;
 // then zones from their tail — all counted too, so the brain knows what it is
-// missing and can say "short", not "nobody".
+// missing and can say "short", not "nobody". The steering block (E7.4) is
+// never cut: it is bounded by construction (under 20 KiB at 64 targets), and
+// a verdict the brain shows must be whole.
 func trimReport(rep api.EdgeReport) api.EdgeReport {
 	fits := func() bool {
 		body, err := json.Marshal(rep)

@@ -109,7 +109,8 @@ type EdgeSourceRow struct {
 // presence (E6.5 lists the kinds: node_alive, node_lost, version, dry_run,
 // document_rendered, generation_installed, generation_refused,
 // terminator_alive, h3_state, cert_issued, cert_renewed, cert_gone,
-// challenge_started, challenge_ended, clock_skew, report_truncated).
+// challenge_started, challenge_ended, clock_skew, report_truncated; E7.4's
+// steering witness adds steer_changed and steer_advice).
 type EdgeEventRow struct {
 	EventTime string `json:"event_time"`
 	Node      string `json:"node"`
