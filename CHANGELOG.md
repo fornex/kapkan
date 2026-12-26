@@ -19,6 +19,23 @@ security-relevant.
 
 ## [Unreleased]
 
+### Config changes
+
+- **Added** `exporters` (`address`, `name`, `interfaces`): names for the routers that send flows and
+  for their interfaces, shown where an attack's page says which router and interface it came
+  through. Optional, no migration. Install the new binary before you add the block: an older one
+  refuses the unknown key.
+
+### Added
+
+- An attack's sample keeps up to 50 source networks (it kept 5) and, with a GeoIP country database,
+  up to 50 source countries: `top_asns` and `top_countries` in `/api/v1/attacks`. Notifications,
+  webhook payloads included, still carry the five largest of each.
+- An attack's sample says which router and interface the attack came through (`top_interfaces`): the
+  input interface for an incoming attack, the output interface for an outgoing one. It needs nothing
+  but the flow telemetry; the new `exporters` block gives the numbers names. Tokens scoped to a
+  tenant do not see it.
+
 ## [1.11.0] - 2026-12-26
 
 ### Config changes

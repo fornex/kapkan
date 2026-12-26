@@ -41,9 +41,13 @@ type Config struct {
 	// and everything else is bucketed under "other", bounding metric
 	// cardinality. When empty a hard cap on distinct exporter labels provides
 	// the same protection automatically. It does not affect detection.
-	FlowSources        []string `yaml:"flow_sources"`
-	Networks           []string `yaml:"networks"`
-	ProtectedWhitelist []string `yaml:"protected_whitelist"`
+	FlowSources []string `yaml:"flow_sources"`
+	// Exporters names the routers that send flows and their interfaces, so an
+	// attack's sample can say "border-1, uplink-a" instead of an address and an
+	// ifIndex. Names only: it changes neither what is accepted nor counted.
+	Exporters          []Exporter `yaml:"exporters"`
+	Networks           []string   `yaml:"networks"`
+	ProtectedWhitelist []string   `yaml:"protected_whitelist"`
 	// TrustedNetworks are remote networks whose traffic is left out of
 	// detection. See the TrustedNetworks type.
 	TrustedNetworks TrustedNetworks `yaml:"trusted_networks"`
@@ -119,6 +123,8 @@ type Config struct {
 	// address. nil/empty means interface-boundary counting is disabled (every
 	// sample counted). Populated by validate().
 	boundary map[netip.Addr]exporterBoundary `yaml:"-"`
+	// exporterNames is the resolved Exporters block, keyed by address.
+	exporterNames map[netip.Addr]*Exporter `yaml:"-"`
 	// Groups are the resolved hostgroups; Groups[0] is always the implicit
 	// global fallback group carrying the top-level thresholds.
 	Groups []Group `yaml:"-"`
@@ -212,6 +218,16 @@ type TrustedNetworks struct {
 	// ASNs are resolved to their networks through geoip.asn_database when the
 	// configuration is loaded, so a flow costs one prefix lookup either way.
 	ASNs []uint32 `yaml:"asns"`
+}
+
+// Exporter names one flow exporter and its interfaces. See Config.Exporters.
+type Exporter struct {
+	// Address is the exporter as kapkan sees it: the sFlow agent address, or
+	// the source address of NetFlow/IPFIX.
+	Address string `yaml:"address"`
+	Name    string `yaml:"name"`
+	// Interfaces maps an ifIndex to the interface's name.
+	Interfaces map[uint32]string `yaml:"interfaces"`
 }
 
 // ExporterBoundary classifies the external (edge/uplink/border) interfaces of
@@ -1672,6 +1688,9 @@ func (c *Config) validate() error {
 		return fmt.Errorf("sampling.default_rate must be >= 1, got %d", c.Sampling.DefaultRate)
 	}
 	if err := c.resolveBoundary(); err != nil {
+		return err
+	}
+	if err := c.resolveExporters(); err != nil {
 		return err
 	}
 
@@ -3581,6 +3600,45 @@ func (c *Config) resolveBoundary() error {
 		c.boundary[addr] = exporterBoundary{external: ext, egress: eb.EgressSampling}
 	}
 	return nil
+}
+
+// resolveExporters validates the exporters block into c.exporterNames.
+func (c *Config) resolveExporters() error {
+	c.exporterNames = make(map[netip.Addr]*Exporter, len(c.Exporters))
+	for i := range c.Exporters {
+		e := &c.Exporters[i]
+		addr, err := netip.ParseAddr(e.Address)
+		if err != nil {
+			return fmt.Errorf("exporters[%d].address: invalid IP %q: %w", i, e.Address, err)
+		}
+		addr = addr.Unmap()
+		if _, dup := c.exporterNames[addr]; dup {
+			return fmt.Errorf("exporters: duplicate address %q", e.Address)
+		}
+		if e.Name == "" && len(e.Interfaces) == 0 {
+			return fmt.Errorf("exporters[%d] (%s): set name, interfaces or both", i, e.Address)
+		}
+		for idx, name := range e.Interfaces {
+			if idx == 0 {
+				return fmt.Errorf("exporters[%d] (%s): interface 0 is \"unknown\" in flow telemetry and cannot be named", i, e.Address)
+			}
+			if name == "" {
+				return fmt.Errorf("exporters[%d] (%s): interface %d has an empty name", i, e.Address, idx)
+			}
+		}
+		c.exporterNames[addr] = e
+	}
+	return nil
+}
+
+// InterfaceName returns the configured names of an exporter and of its
+// interface ifIndex, each "" when the exporters block does not name it.
+func (c *Config) InterfaceName(exporter netip.Addr, ifIndex uint32) (string, string) {
+	e := c.exporterNames[exporter.Unmap()]
+	if e == nil {
+		return "", ""
+	}
+	return e.Name, e.Interfaces[ifIndex]
 }
 
 // BoundaryDebugEnabled reports whether the boundary-discovery metric is on.

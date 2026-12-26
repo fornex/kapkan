@@ -14,8 +14,9 @@ import (
 // are reported as unplaced, mirroring a real database miss. hasASN mirrors
 // whether an ASN database is loaded (false models a country-only deployment).
 type fakeGeo struct {
-	m      map[netip.Addr]geoip.Info
-	hasASN bool
+	m          map[netip.Addr]geoip.Info
+	hasASN     bool
+	hasCountry bool
 }
 
 func (f fakeGeo) Lookup(a netip.Addr) (geoip.Info, bool) {
@@ -23,7 +24,8 @@ func (f fakeGeo) Lookup(a netip.Addr) (geoip.Info, bool) {
 	return i, ok
 }
 
-func (f fakeGeo) HasASN() bool { return f.hasASN }
+func (f fakeGeo) HasASN() bool     { return f.hasASN }
+func (f fakeGeo) HasCountry() bool { return f.hasCountry }
 
 // attackerFlow is a UDP flood record from a specific source/port pair.
 func attackerFlow(src, dst string, srcPort uint16, rate uint64) flow.Flow {

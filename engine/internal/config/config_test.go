@@ -1534,3 +1534,48 @@ func TestValidateBoundaryErrors(t *testing.T) {
 		})
 	}
 }
+
+func TestExporterNames(t *testing.T) {
+	block := func(b string) string { return validYAML + "\nexporters:\n" + b }
+	c, err := Parse([]byte(block(`  - address: "192.0.2.21"
+    name: "border-1"
+    interfaces: { 101: "uplink-a", 102: "ix-b" }
+  - address: "::ffff:192.0.2.22"
+    interfaces: { 7: "transit" }
+  - address: "2001:db8::1"
+    name: "border-6"
+`)))
+	if err != nil {
+		t.Fatalf("Parse(exporters) error = %v", err)
+	}
+	for _, tc := range []struct {
+		addr      string
+		idx       uint32
+		name, ifn string
+	}{
+		{"192.0.2.21", 101, "border-1", "uplink-a"},
+		{"::ffff:192.0.2.21", 102, "border-1", "ix-b"}, // the mapped form is the same router
+		{"192.0.2.21", 5, "border-1", ""},
+		{"192.0.2.22", 7, "", "transit"},
+		{"2001:db8::1", 0, "border-6", ""},
+		{"192.0.2.99", 101, "", ""},
+	} {
+		if n, i := c.InterfaceName(netip.MustParseAddr(tc.addr), tc.idx); n != tc.name || i != tc.ifn {
+			t.Errorf("InterfaceName(%s, %d) = %q, %q, want %q, %q", tc.addr, tc.idx, n, i, tc.name, tc.ifn)
+		}
+	}
+
+	for _, tc := range []struct{ name, yaml, want string }{
+		{"bad address", "  - address: \"nope\"\n    name: a", "exporters[0].address"},
+		{"no address", "  - name: a", "exporters[0].address"},
+		{"duplicate", "  - address: \"192.0.2.21\"\n    name: a\n  - address: \"::ffff:192.0.2.21\"\n    name: b", "duplicate"},
+		{"nothing to say", "  - address: \"192.0.2.21\"", "set name, interfaces or both"},
+		{"interface 0", "  - address: \"192.0.2.21\"\n    interfaces: {0: a}", "interface 0"},
+		{"empty interface name", "  - address: \"192.0.2.21\"\n    interfaces: {1: \"\"}", "empty name"},
+		{"interface not a number", "  - address: \"192.0.2.21\"\n    interfaces: {eth0: a}", "eth0"},
+	} {
+		if _, err := Parse([]byte(block(tc.yaml))); err == nil || !strings.Contains(err.Error(), tc.want) {
+			t.Errorf("%s: error = %v, want it to mention %q", tc.name, err, tc.want)
+		}
+	}
+}

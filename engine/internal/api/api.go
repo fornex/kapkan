@@ -4,6 +4,7 @@
 package api
 
 import (
+	"compress/gzip"
 	"context"
 	"crypto/subtle"
 	"encoding/json"
@@ -804,6 +805,13 @@ func (s *Server) handleAttacks(w http.ResponseWriter, r *http.Request) {
 		} else {
 			a.Tenant = cfg.GroupFor(a.Target).Tenant
 		}
+		// Router addresses and interface names describe the operator's network,
+		// not the tenant's, like the BGP setup in /status.
+		if !c.unscoped() && a.Sample != nil {
+			smp := *a.Sample
+			smp.TopInterfaces = nil
+			a.Sample = &smp
+		}
 		return a
 	}
 	s.mu.Lock()
@@ -829,7 +837,7 @@ func (s *Server) handleAttacks(w http.ResponseWriter, r *http.Request) {
 	for i := range active {
 		s.refreshRates(&active[i])
 	}
-	writeJSON(w, http.StatusOK, map[string]any{
+	writeJSONCompressed(w, r, map[string]any{
 		"active": active,
 		"recent": recent,
 	})
@@ -1117,6 +1125,23 @@ func writeJSON(w http.ResponseWriter, status int, v any) {
 	w.Header().Set("Content-Type", "application/json")
 	w.WriteHeader(status)
 	_ = json.NewEncoder(w).Encode(v)
+}
+
+// writeJSONCompressed is a 200 writeJSON that gzips for a client which accepts
+// it. /attacks is what the console polls every few seconds, and a hundred ended
+// attacks with full samples are over a megabyte of very repetitive text.
+func writeJSONCompressed(w http.ResponseWriter, r *http.Request, v any) {
+	w.Header().Add("Vary", "Accept-Encoding")
+	if !strings.Contains(r.Header.Get("Accept-Encoding"), "gzip") {
+		writeJSON(w, http.StatusOK, v)
+		return
+	}
+	w.Header().Set("Content-Type", "application/json")
+	w.Header().Set("Content-Encoding", "gzip")
+	w.WriteHeader(http.StatusOK)
+	zw, _ := gzip.NewWriterLevel(w, gzip.BestSpeed) // the level is valid
+	_ = json.NewEncoder(zw).Encode(v)
+	_ = zw.Close()
 }
 
 func writeError(w http.ResponseWriter, status int, msg string) {
