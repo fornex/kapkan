@@ -5,6 +5,7 @@ import (
 	"net/netip"
 	"os"
 	"path/filepath"
+	"regexp"
 	"strings"
 	"testing"
 	"time"
@@ -104,16 +105,6 @@ func TestParseErrors(t *testing.T) {
 			name:    "duplicate networks",
 			mutate:  func(s string) string { return strings.Replace(s, `"2001:db8::/32"`, `"203.0.113.0/24"`, 1) },
 			wantErr: "duplicate",
-		},
-		{
-			name:    "zero pps threshold",
-			mutate:  func(s string) string { return strings.Replace(s, "pps: 80000", "pps: 0", 1) },
-			wantErr: "thresholds",
-		},
-		{
-			name:    "zero mbps threshold",
-			mutate:  func(s string) string { return strings.Replace(s, "mbps: 1000", "mbps: 0", 1) },
-			wantErr: "thresholds",
 		},
 		{
 			name: "no networks",
@@ -313,9 +304,11 @@ func TestHostgroupErrors(t *testing.T) {
 			wantErr: "already belongs to group",
 		},
 		{
-			name:    "zero group threshold",
-			mutate:  func(s string) string { return strings.Replace(s, "pps: 10000", "pps: 0", 1) },
-			wantErr: "must all be > 0",
+			name: "group thresholds block with no limit",
+			mutate: func(s string) string {
+				return regexp.MustCompile(`(?m)^    thresholds:\n(      .*\n)+`).ReplaceAllString(s, "    thresholds: {pps: 0}\n")
+			},
+			wantErr: "set at least one threshold",
 		},
 		{
 			name: "ban true on total group",

@@ -329,6 +329,29 @@ func TestEffectiveThresholdsEdgeClamps(t *testing.T) {
 	}
 }
 
+// TestDisabledLimitStaysDisabledUnderBaseline: a limit the operator left out
+// is not brought back by the learned baseline or its floor — a host far above
+// its normal pps is not flagged when only mbps is watched.
+func TestDisabledLimitStaysDisabledUnderBaseline(t *testing.T) {
+	bc := baselineSettings(3, 60, 0, 100)
+	var b baselineState
+	b.learn(Rates{PPS: 1000, Mbps: 100, FlowsPerSec: 500}, bc, 0, noWindow)
+
+	th := effectiveThresholds(config.Thresholds{Mbps: 1000}, &b, bc, 100)
+	if th.PPS != 0 || th.FlowsPerSec != 0 {
+		t.Fatalf("disabled limits came back: %+v", th)
+	}
+	if th.Mbps != 300 {
+		t.Errorf("mbps = %d, want the learned 300", th.Mbps)
+	}
+	if m, _, _, hit := evaluate(Rates{PPS: 1e6, Mbps: 200, FlowsPerSec: 1e6}, th); hit {
+		t.Errorf("flagged on %s, a limit nobody set", m)
+	}
+	if m, _, _, hit := evaluate(Rates{PPS: 1000, Mbps: 301}, th); !hit || m != MetricMbps {
+		t.Errorf("mbps above the learned level: hit=%v metric=%q", hit, m)
+	}
+}
+
 // TestBaselineNoLearnWithoutTraffic: a tracked host that sees no traffic in
 // a direction never initializes that direction's baseline, so it stays on
 // the static thresholds (no zero-baseline floor collapse).
