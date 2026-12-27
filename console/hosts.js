@@ -195,6 +195,8 @@
       return { x: x, hot: !!(dir === "outgoing" ? atk.out : atk["in"]), rank: rankOf(ctx, x, idx, r[M.field] || 0), key: addrKey(x.target) };
     });
     items.sort(function (p, q2) {
+      /* a full address in the search names one host: 203.0.113.1 before .10 */
+      if (q && (p.x.target === q) !== (q2.x.target === q)) return p.x.target === q ? -1 : 1;
       if (p.hot !== q2.hot) return p.hot ? -1 : 1;
       return (q2.rank - p.rank) || (p.key < q2.key ? -1 : p.key > q2.key ? 1 : 0);
     });

@@ -916,9 +916,13 @@
   /* ===================== the page ===================== */
   function attackPage(root, ctx) {
     var a = findAttack(ctx, ctx.state.attackKey);
+    /* before the first answer from the engine nothing is known of the attack */
+    if (!a && !ctx.state.lastPollAt) { K.mount(root, [crumbs(ctx, null)]); return; }
     if (!a) {
+      var was = A.parseId(ctx.state.attackKey);
       K.mount(root, [crumbs(ctx, null), h("section", { class: "ov-card at-calm" }, [
         h("h1", { class: "at-calm__title", attrs: { tabindex: "-1" }, text: I.t("at.p.gone.title") }),
+        was ? h("p", {}, [h("span", { class: "mono", text: was.target }), " · " + I.t(was.direction === "outgoing" ? "at.p.gone.out" : "at.p.gone.in", { t: I.datetime(new Date(was.startedMs)) })]) : null,
         h("p", { class: "ov-card__sub", text: I.t("at.p.gone.sub") }),
         h("div", {}, h("button", { class: "btn btn--ghost btn--sm", attrs: { type: "button" }, text: I.t("ov.at.all"), onclick: function () { ctx.actions.setView("attacks"); } }))
       ])]);

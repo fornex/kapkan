@@ -36,6 +36,7 @@ var dashboardAssets = map[string]dashboardAsset{
 	"GET /components.js":  {"static/components.js", "text/javascript; charset=utf-8"},
 	"GET /i18n.js":        {"static/i18n.js", "text/javascript; charset=utf-8"},
 	"GET /icons.js":       {"static/icons.js", "text/javascript; charset=utf-8"},
+	"GET /signin.js":      {"static/signin.js", "text/javascript; charset=utf-8"},
 	"GET /views.js":       {"static/views.js", "text/javascript; charset=utf-8"},
 	"GET /views2.js":      {"static/views2.js", "text/javascript; charset=utf-8"},
 	"GET /overview.js":    {"static/overview.js", "text/javascript; charset=utf-8"},

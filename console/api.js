@@ -8,8 +8,9 @@
    async, so this layer keeps a CACHE that the synchronous getters read, and an
    async refresh() (driven by app.js's 3s poll) that re-fetches and re-maps.
 
-   Auth: a bearer token (sessionStorage) is attached to every request; a 401
-   prompts for one and retries once. Mutating POSTs send application/json. */
+   Auth: a bearer token is attached to every request; a 401 opens the sign-in
+   (signin.js) and the request is sent again with what it gives. Mutating POSTs
+   send application/json. */
 (function (w) {
   "use strict";
 
@@ -33,10 +34,55 @@
   var rejections = [];
 
   /* ============ auth ============ */
-  function getToken() { try { return sessionStorage.getItem(TOKEN_KEY) || ""; } catch (e) { return ""; } }
-  function setToken(t) { try { sessionStorage.setItem(TOKEN_KEY, t); } catch (e) {} }
+  /* The token lives in this tab (sessionStorage) or, when the operator asked to
+     be remembered, on this device (localStorage) — never in both, so there is
+     one place to remove it from. Storage may throw in a locked-down profile;
+     the token then lasts as long as the page. */
+  var memToken = "";
+  function stored(name) { try { return w[name].getItem(TOKEN_KEY) || ""; } catch (e) { return ""; } }
+  function drop(name) { try { w[name].removeItem(TOKEN_KEY); } catch (e) {} }
+  function getToken() { return stored("sessionStorage") || stored("localStorage") || memToken; }
+  function setToken(t, remember) {
+    drop("sessionStorage"); drop("localStorage"); memToken = t;
+    try { w[remember ? "localStorage" : "sessionStorage"].setItem(TOKEN_KEY, t); } catch (e) {}
+  }
+  /* "device", "tab", or "" when the engine asked for no token */
+  function tokenPlace() {
+    if (stored("sessionStorage")) return "tab";
+    if (stored("localStorage")) return "device";
+    return memToken ? "tab" : "";
+  }
+  /* Signing out reaches every tab of this browser: a duplicated tab carries its
+     own copy of the token. The page is loaded anew, so nothing already read
+     with the token stays on screen. */
+  var SIGNOUT_KEY = "kapkan.signout";
+  function forget() { drop("sessionStorage"); drop("localStorage"); memToken = ""; }
+  function signOut() {
+    forget();
+    try { w.localStorage.setItem(SIGNOUT_KEY, String(Date.now())); w.localStorage.removeItem(SIGNOUT_KEY); } catch (e) {}
+    w.location.reload();
+  }
+  w.addEventListener("storage", function (e) {
+    if (e.key === SIGNOUT_KEY && e.newValue) { forget(); w.location.reload(); }
+  });
 
-  function request(path, opts, retried) {
+  /* Try a token before keeping it: "ok", "bad" (the engine does not know it),
+     "role" (a node's token, which reads nothing here) or "down". */
+  function tryToken(t) {
+    return fetch("/api/v1/status", { headers: { Authorization: "Bearer " + t }, credentials: "same-origin" }).then(function (res) {
+      return res.ok ? "ok" : res.status === 401 ? "bad" : res.status === 403 ? "role" : "down";
+    }, function () { return "down"; });
+  }
+  /* The reads of one poll fail together; they all wait for the one sign-in. */
+  var signing = null;
+  function signIn() {
+    if (!signing) {
+      signing = w.SignIn.ask(tryToken).then(function (r) { setToken(r.token, r.remember); signing = null; });
+    }
+    return signing;
+  }
+
+  function request(path, opts) {
     opts = opts || {};
     var headers = {};
     var k; for (k in (opts.headers || {})) headers[k] = opts.headers[k];
@@ -45,16 +91,10 @@
     var init = { method: opts.method || "GET", headers: headers, credentials: "same-origin" };
     if (opts.body != null) init.body = opts.body;
     return fetch(path, init).then(function (res) {
-      if (res.status === 401 && !retried) {
-        /* refresh() fires four reads in parallel, so a first load gets four
-           simultaneous 401s. Each w.prompt is synchronous and blocking, so the
-           first 401 handler stores the token before the others run — they see
-           it changed and retry silently instead of prompting again. */
-        if (getToken() !== t) return request(path, opts, true);
-        var entered = w.prompt("Kapkan API token");
-        if (entered) { setToken(entered); return request(path, opts, true); }
-      }
-      return res;
+      if (res.status !== 401) return res;
+      /* another request, or another tab, may have signed in meanwhile */
+      if (getToken() !== t) return request(path, opts);
+      return signIn().then(function () { return request(path, opts); });
     });
   }
   function getJSON(path) {
@@ -266,7 +306,7 @@
   function mapAttack(a, groups, bansRaw) {
     var d = deriveEscalation(a, groups, bansRaw);
     var out = {
-      scope: a.scope, target: a.target, group: a.group, direction: a.direction,
+      id: a.id, scope: a.scope, target: a.target, group: a.group, direction: a.direction,
       /* a carpet attack's CIDR: /attacks names only its network address, so
          the CIDR comes from the attack's carpet ban while the engine has one */
       prefix: a.scope === "prefix" ? carpetCidr(a, bansRaw) : null,
@@ -365,6 +405,7 @@
   w.API = {
     POLL_MS: POLL_MS,
     init: function () {},
+    tokenPlace: tokenPlace, signOut: signOut,
     refresh: refresh,
 
     getStatus: function () { return cache.status; },
