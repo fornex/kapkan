@@ -381,6 +381,8 @@
       "at.p.copy": "Copy summary",
       "at.p.gone.title": "This attack is no longer in the list",
       "at.p.gone.sub": "Kapkan keeps the last 100 ended attacks since it started, and this one is not among them.",
+      "at.p.gone.title.scoped": "This attack is not in the list",
+      "at.p.gone.sub.scoped": "It ended and left the list, or this token may not see it.",
       "at.p.gone.in": "incoming, began {t}",
       "at.p.gone.out": "outgoing, began {t}",
       "at.force.title": "Force of the attack",

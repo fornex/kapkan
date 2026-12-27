@@ -546,6 +546,9 @@
      edited by hand. */
   function followAddress() {
     var to = readAddress() || { view: "overview", key: null };
+    /* an address can name a section this deployment does not have */
+    var gate = VIEW_GATE[to.view];
+    if (gate && state.lastPollAt && !gate(API.getStatus())) to = { view: "overview", key: null };
     if (to.view === "attack") showAttack(to.key);
     if (to.view === "hosts" && to.key && to.key !== state.hostKey) {
       state.hostKey = to.key;
@@ -931,17 +934,21 @@
        system" is chosen) re-labels the switch and redraws the view, so the
        Settings choice it shows stays true */
     Theme.onChange(function () { buildShell(); renderShellDynamic(buildCtx()); renderView(); });
+    /* before the first read: it waits for the sign-in, and a link can be
+       pasted into the bar meanwhile */
+    var ready = false;
+    w.addEventListener("popstate", function () {
+      if (w.Shared.token()) { w.location.reload(); return; }
+      var had = document.activeElement;
+      followAddress();
+      if (!ready) return;
+      setMore(false); K.closeConfirm(); renderView();
+      document.getElementById("main").scrollTop = 0;
+      if (had && had !== document.body && had.closest("[hidden]")) focusView(state.view);
+    });
     API.refresh().then(function () { state.online = true; state.lastPollAt = Date.now(); prefill(); pushBuf(state.lastPollAt); }).catch(function () {}).then(function () {
-      /* an address can name a section this deployment does not have */
-      var gate = VIEW_GATE[state.view];
-      if (gate && state.online && !gate(API.getStatus())) { state.view = "overview"; writeAddress(true); }
-      w.addEventListener("popstate", function () {
-        if (w.Shared.token()) { w.location.reload(); return; }
-        var had = document.activeElement;
-        followAddress(); setMore(false); K.closeConfirm(); renderView();
-        document.getElementById("main").scrollTop = 0;
-        if (had && had !== document.body && had.closest("[hidden]")) focusView(state.view);
-      });
+      ready = true;
+      followAddress();   /* again: only now is it known which sections there are */
       setInterval(poll, API.POLL_MS);
       setInterval(tick, 1000);
       render();   /* last: a view that fails to draw does not stop the polling */

@@ -81,18 +81,35 @@
   /* Try a token before keeping it: "ok", "bad" (the engine does not know it),
      "role" (a node's token, which reads nothing here) or "down". */
   function tryToken(t) {
+    /* fetch refuses such a header before sending it: a token typed in another
+       keyboard layout is a wrong token, not a silent engine */
+    if (/[^\x21-\x7e]/.test(t)) return Promise.resolve("bad");
     return fetch("/api/v1/status", { headers: { Authorization: "Bearer " + t }, credentials: "same-origin" }).then(function (res) {
       return res.ok ? "ok" : res.status === 401 ? "bad" : res.status === 403 ? "role" : "down";
     }, function () { return "down"; });
   }
   /* The reads of one poll fail together; they all wait for the one sign-in. */
-  var signing = null;
+  var signing = null, loaded = false;
   function signIn() {
     if (!signing) {
-      signing = w.SignIn.ask(tryToken).then(function (r) { setToken(r.token, r.remember); signing = null; });
+      signing = w.SignIn.ask(tryToken).then(function (r) { setToken(r.token, r.remember); signing = null; return switched(); });
     }
     return signing;
   }
+  /* A token other than the one this page has been reading with may see less.
+     Load the page anew, so that nothing read before is left on it; where the
+     browser keeps no storage the token would be lost with the page, and only
+     what the engine will not overwrite is dropped. */
+  function switched() {
+    if (!loaded) return null;
+    if (stored("sessionStorage") || stored("localStorage")) { w.location.reload(); return new Promise(function () {}); }
+    rejections = [];
+    return null;
+  }
+
+  /* A read that hangs (a laptop that slept, a dropped VPN) would hold up the
+     polling for good: it is given up after this long. */
+  var READ_TIMEOUT_MS = 20000;
 
   function request(path, opts) {
     opts = opts || {};
@@ -102,13 +119,19 @@
     if (t) headers["Authorization"] = "Bearer " + t;
     var init = { method: opts.method || "GET", headers: headers, credentials: "same-origin" };
     if (opts.body != null) init.body = opts.body;
+    if (init.method === "GET") {
+      var cut = new AbortController();
+      init.signal = cut.signal;
+      /* never cleared: it covers the body too, and is nothing to a read that is over */
+      setTimeout(function () { cut.abort(); }, READ_TIMEOUT_MS);
+    }
     return fetch(path, init).then(function (res) {
       if (res.status !== 401) return res;
       /* A write is never sent again: whoever signs in next, perhaps hours
          later, did not press that button. */
       if (init.method !== "GET") { signIn(); return res; }
       /* another request, or another tab, may have signed in meanwhile */
-      if (getToken() !== t) return request(path, opts);
+      if (getToken() && getToken() !== t) return Promise.resolve(switched()).then(function () { return request(path, opts); });
       return signIn().then(function () { return request(path, opts); });
     });
   }
@@ -370,6 +393,7 @@
       var groups = (status.hostgroups || []).map(mapGroup);
       var bansRaw = bansResp.bans || [];
 
+      loaded = true;
       cache.groups = groups;
       cache.networks = status.networks || [];
       cache.status = {
