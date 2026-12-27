@@ -417,7 +417,7 @@
       "at.fb.nodes": "every packet filter was lost",
       "at.src.title": "Where it comes from",
       "at.src.title.out": "Where it goes",
-      "at.src.sub": "from the sample taken at detection",
+      "at.src.sub": "shares of the flows in the sample taken at detection, not of all traffic",
       "at.src.none": "The sample names no sources.",
       "at.src.nosample": "No sample: the flow buffer is off.",
       "at.src.asns": "Autonomous systems",

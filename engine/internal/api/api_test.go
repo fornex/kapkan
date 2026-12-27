@@ -1163,6 +1163,24 @@ func TestAttacksGzip(t *testing.T) {
 	}
 }
 
+func TestAcceptsGzip(t *testing.T) {
+	for header, want := range map[string]bool{
+		"":                       false,
+		"gzip":                   true,
+		"gzip, deflate, br":      true,
+		"br;q=1.0, GZIP;q=0.5":   true,
+		"gzip;q=0":               false,
+		"gzip ; q=0.000, br":     false,
+		"identity, *":            false,
+		"x-gzip-other":           false,
+		"deflate, gzip;q=banana": false,
+	} {
+		if got := acceptsGzip([]string{header}); got != want {
+			t.Errorf("acceptsGzip(%q) = %v, want %v", header, got, want)
+		}
+	}
+}
+
 // TestTenantDoesNotSeeRouters: where an attack entered describes the operator's
 // network, so a tenant's token gets the sample without it; an unscoped one gets
 // it, before and after a tenant asked.

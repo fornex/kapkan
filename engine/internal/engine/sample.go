@@ -21,7 +21,11 @@ const topAttribution = 50
 
 // sampleEntry is one slot of a shard's recent-flows ring.
 type sampleEntry struct {
-	f     flow.Flow
+	f flow.Flow
+	// rate is the sampling rate the detector counted f with: an interface
+	// sampled in both directions counts at half of f.SamplingRate (see
+	// config.InboundRate), and the sample's shares must agree with it.
+	rate  uint64
 	epoch int64
 	dir   int8
 }
@@ -215,6 +219,11 @@ func countryKey(info geoip.Info) string {
 	return info.Country
 }
 
+// sflowNoInterface is the first value of a compact sFlow v5 interface field that
+// is not an ifIndex: 0x3FFFFFFF stands for the device itself, and the two top
+// bits mark a discarded packet or one sent out of several interfaces.
+const sflowNoInterface = 0x3FFFFFFF
+
 // bumpInterface credits the interface the flow crossed at the network's edge.
 func (a *sampleAggregator) bumpInterface(f *flow.Flow, dir int8, packets, bytes uint64) {
 	if !f.Exporter.IsValid() {
@@ -223,6 +232,9 @@ func (a *sampleAggregator) bumpInterface(f *flow.Flow, dir int8, packets, bytes 
 	k := ifaceKey{exporter: f.Exporter.Unmap(), ifIndex: f.InIf}
 	if dir == dirOut {
 		k.ifIndex = f.OutIf
+	}
+	if f.Wire == flow.ProtoSFlow5 && k.ifIndex >= sflowNoInterface {
+		k.ifIndex = 0
 	}
 	c := a.interfaces[k]
 	if c == nil {
@@ -252,13 +264,10 @@ func asnKey(info geoip.Info) string {
 // is set and the cap allows, into the raw flow list. dir tells which
 // endpoint is the remote side: for incoming attacks the remote is the
 // source, for outgoing attacks it is the destination.
-func (a *sampleAggregator) add(f *flow.Flow, dir int8, capture bool) {
-	rate := f.SamplingRate
-	if rate == 0 {
-		rate = 1
-	}
-	packets := f.Packets * rate
-	bytes := f.Bytes * rate
+func (a *sampleAggregator) add(se *sampleEntry, capture bool) {
+	f, dir := &se.f, se.dir
+	packets := f.Packets * se.rate
+	bytes := f.Bytes * se.rate
 
 	a.totalPackets += packets
 	remote := f.SrcAddr
@@ -413,7 +422,7 @@ func (e *Engine) collectHostSample(sh *shard, target netip.Addr, dir int, sinceE
 		} else if se.f.DstAddr != target {
 			return
 		}
-		agg.add(&se.f, se.dir, true)
+		agg.add(se, true)
 	})
 	return agg.sample()
 }
@@ -504,7 +513,7 @@ func (e *Engine) collectByMatch(sinceEpoch int64, match func(*sampleEntry) bool)
 			if capture {
 				taken++
 			}
-			agg.add(&se.f, se.dir, capture)
+			agg.add(se, capture)
 		})
 		sh.mu.Unlock()
 	}

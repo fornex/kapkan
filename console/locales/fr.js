@@ -421,7 +421,7 @@
       "at.fb.nodes": "tous les filtres de paquets sont perdus",
       "at.src.title": "D'où elle vient",
       "at.src.title.out": "Où elle va",
-      "at.src.sub": "d'après l'échantillon pris à la détection",
+      "at.src.sub": "parts des flux de l'échantillon pris à la détection, et non de tout le trafic",
       "at.src.none": "L'échantillon ne cite aucune source.",
       "at.src.nosample": "Pas d'échantillon : le tampon de flux est désactivé.",
       "at.src.asns": "Systèmes autonomes",

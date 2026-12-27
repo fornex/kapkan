@@ -408,7 +408,7 @@
       "at.fb.nodes": "alle Paketfilter sind verloren",
       "at.src.title": "Woher er kommt",
       "at.src.title.out": "Wohin er geht",
-      "at.src.sub": "aus der Stichprobe bei der Erkennung",
+      "at.src.sub": "Anteile an den Flows der Stichprobe bei der Erkennung, nicht am gesamten Verkehr",
       "at.src.none": "Die Stichprobe nennt keine Quellen.",
       "at.src.nosample": "Keine Stichprobe: Der Flow-Puffer ist aus.",
       "at.src.asns": "Autonome Systeme",

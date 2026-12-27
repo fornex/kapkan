@@ -416,7 +416,7 @@
       "at.fb.nodes": "se perdieron todos los filtros de paquetes",
       "at.src.title": "De dónde viene",
       "at.src.title.out": "A dónde va",
-      "at.src.sub": "según la muestra tomada al detectarlo",
+      "at.src.sub": "porcentajes de los flujos de la muestra tomada al detectarlo, no de todo el tráfico",
       "at.src.none": "La muestra no nombra orígenes.",
       "at.src.nosample": "No hay muestra: el búfer de flujos está desactivado.",
       "at.src.asns": "Sistemas autónomos",

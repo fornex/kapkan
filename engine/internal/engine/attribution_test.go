@@ -8,6 +8,7 @@ import (
 	"time"
 
 	"github.com/kapkan-io/kapkan/internal/config"
+	"github.com/kapkan-io/kapkan/internal/flow"
 	"github.com/kapkan-io/kapkan/internal/geoip"
 )
 
@@ -178,5 +179,59 @@ func TestTopInterfaces(t *testing.T) {
 				t.Errorf("third = %+v, want interface 5", got[2])
 			}
 		})
+	}
+}
+
+// TestSampleCountsAtDetectorRate: a router whose edge interface is sampled in
+// both directions counts at half its rate, in the sample as in the detector.
+// The raw record keeps the rate the router reported.
+func TestSampleCountsAtDetectorRate(t *testing.T) {
+	clk := newMockClock()
+	e := New(storeFor(t, boundaryYAML), WithClock(clk.Now), WithWindow(1))
+	events := drain(e)
+	for _, r := range []struct {
+		exporter string
+		in       uint32
+		n        int
+	}{{"10.0.0.2", 100, 120}, {"10.0.0.3", 7, 60}} {
+		for i := 0; i < r.n; i++ {
+			f := attackerFlow("198.51.100.7", "203.0.113.20", 123, 1000)
+			f.Exporter, f.InIf = netip.MustParseAddr(r.exporter), r.in
+			e.Process(f)
+		}
+	}
+	runTick(e, clk)
+	_, s := startedSample(t, events)
+	if len(s.TopInterfaces) != 2 || s.TopInterfaces[0].Packets != 60000 || s.TopInterfaces[1].Packets != 60000 {
+		t.Errorf("interfaces = %+v, want 60000 packets through each", s.TopInterfaces)
+	}
+	if s.TotalPackets != 120000 {
+		t.Errorf("total = %d, want 120000", s.TotalPackets)
+	}
+	if len(s.Flows) == 0 || s.Flows[0].SamplingRate != 1000 {
+		t.Errorf("flows = %+v, want the reported rate 1000", s.Flows)
+	}
+}
+
+// TestSFlowInterfaceFormat: a compact sFlow field that is not an ifIndex reads
+// as an unknown interface; the same number from NetFlow is an ifIndex.
+func TestSFlowInterfaceFormat(t *testing.T) {
+	exp := netip.MustParseAddr("192.0.2.22")
+	for _, tc := range []struct {
+		wire flow.Proto
+		out  uint32
+		want uint32
+	}{
+		{flow.ProtoSFlow5, 258, 258},
+		{flow.ProtoSFlow5, 0x3FFFFFFF, 0},
+		{flow.ProtoSFlow5, 1<<30 | 258, 0},
+		{flow.ProtoSFlow5, 1<<31 | 4, 0},
+		{flow.ProtoIPFIX, 1<<30 | 258, 1<<30 | 258},
+	} {
+		a := newSampleAggregator(1, nil, storeFor(t, exportersYAML()).Get())
+		a.bumpInterface(&flow.Flow{Exporter: exp, OutIf: tc.out, Wire: tc.wire}, dirOut, 1, 1)
+		if got := topInterfaces(a.interfaces, 1); len(got) != 1 || got[0].IfIndex != tc.want {
+			t.Errorf("%v output %#x: %+v, want interface %d", tc.wire, tc.out, got, tc.want)
+		}
 	}
 }

@@ -13,6 +13,7 @@ import (
 	"net/http"
 	"net/netip"
 	"os"
+	"strconv"
 	"strings"
 	"sync"
 	"sync/atomic"
@@ -1127,12 +1128,30 @@ func writeJSON(w http.ResponseWriter, status int, v any) {
 	_ = json.NewEncoder(w).Encode(v)
 }
 
+// acceptsGzip reports whether Accept-Encoding names gzip and does not refuse it
+// with a zero weight. "*" does not count: a client that wants gzip names it.
+func acceptsGzip(values []string) bool {
+	for _, item := range strings.Split(strings.Join(values, ","), ",") {
+		coding, params, _ := strings.Cut(item, ";")
+		if !strings.EqualFold(strings.TrimSpace(coding), "gzip") {
+			continue
+		}
+		name, weight, ok := strings.Cut(strings.TrimSpace(params), "=")
+		if !ok || !strings.EqualFold(strings.TrimSpace(name), "q") {
+			return true
+		}
+		q, err := strconv.ParseFloat(strings.TrimSpace(weight), 64)
+		return err == nil && q > 0
+	}
+	return false
+}
+
 // writeJSONCompressed is a 200 writeJSON that gzips for a client which accepts
 // it. /attacks is what the console polls every few seconds, and a hundred ended
 // attacks with full samples are over a megabyte of very repetitive text.
 func writeJSONCompressed(w http.ResponseWriter, r *http.Request, v any) {
 	w.Header().Add("Vary", "Accept-Encoding")
-	if !strings.Contains(r.Header.Get("Accept-Encoding"), "gzip") {
+	if !acceptsGzip(r.Header.Values("Accept-Encoding")) {
 		writeJSON(w, http.StatusOK, v)
 		return
 	}
