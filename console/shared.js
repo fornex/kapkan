@@ -38,7 +38,7 @@
         } })));
     } else {
       kids.push(h("p", { class: "confirm__txt", text: r ? I.t("sh.text", { d: I.duration(r.ttlHours * 3600) }) : "" }),
-        h("div", { class: "confirm__actions" }, h("button", { class: "btn btn--primary btn--sm", attrs: { type: "button" }, disabled: !r, text: I.t("sh.make"), onclick: function (e) {
+        h("div", { class: "confirm__actions" }, h("button", { class: "btn btn--primary btn--sm", attrs: { type: "button" }, disabled: r ? null : "", text: I.t("sh.make"), onclick: function (e) {
           e.currentTarget.disabled = true;
           API.createShare(a.id).then(function (c) {
             if (!body.isConnected) return;

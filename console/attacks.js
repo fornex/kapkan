@@ -446,7 +446,9 @@
   function pageHead(a, ctx) {
     var group = isGroup(a), type = I.label("attackType", a.classification.type);
     var pills = [A.dirTag(a)];
-    if (a.active) pills.push(h("span", { class: "at-pill is-attack" }, [h("span", { class: "at-pill__dot", attrs: { "aria-hidden": "true" } }), I.t("at.p.going") + " ", K.since(startedMs(a))]));
+    /* stale: a temporary link's last copy, which cannot say what holds now */
+    if (a.stale) { /* the note above the title says when this was */ }
+    else if (a.active) pills.push(h("span", { class: "at-pill is-attack" }, [h("span", { class: "at-pill__dot", attrs: { "aria-hidden": "true" } }), I.t("at.p.going") + " ", K.since(startedMs(a))]));
     else pills.push(h("span", { class: "at-pill", text: I.t("at.p.ended", { t: I.time(new Date(endedMs(a))), d: I.duration((endedMs(a) - startedMs(a)) / 1000) }) }));
     if (!ctx.guest) pills.push(h("span", { class: "at-pill is-line", text: group ? I.t("at.card.sum") : I.t("at.card.group", { g: a.group }) }));
     var acts = [h("button", { class: "btn at-btn", attrs: { type: "button" }, onclick: function () { copySummary(a, ctx); } },
@@ -505,7 +507,7 @@
     pts.forEach(function (p) { if (p.t >= t0 && p.t <= t1 && (!peak || p.v > peak.v)) peak = p; });
     var nums = [];
     if (a.active) {
-      nums.push(bigNum(fmt(nowIn(a, unit)), I.t("at.p.now")));
+      nums.push(bigNum(fmt(nowIn(a, unit)), a.stale ? I.time(new Date(a.as_of)) : I.t("at.p.now")));
       nums.push(unit === "mbps" ? bigNum(I.pps(r.pps || 0), I.t("at.p.packets")) : bigNum(I.mbps(r.mbps || 0), I.t("at.p.bw")));
       var m = mult(a);
       if (m != null) nums.push(bigNum(multText(m) + "×", I.t(m < 1 ? "at.card.ofthr" : "ac.overthreshold"), m >= 1));
@@ -517,8 +519,8 @@
     if (peak) nums.push(bigNum(fmt(peak.v), I.t("at.p.peak", { t: I.time(new Date(peak.t)) })));
 
     var kids = [title("at-force-title", "at.force.title", [seg]), h("div", { class: "at-nums" }, nums)];
-    if (pts.length < 2) kids.push(note(I.t(a.active ? "at.chart.wait" : "at.chart.none")));
-    else kids = kids.concat(bigChart(a, ctx, pts, unit, fmt, t0, t1));
+    if (pts.length < 2 && !a.stale) kids.push(note(I.t(a.active ? "at.chart.wait" : "at.chart.none")));
+    else if (!a.stale) kids = kids.concat(bigChart(a, ctx, pts, unit, fmt, t0, t1));
     return section("at-force-title", "at-force", kids);
   }
 
@@ -953,7 +955,7 @@
      no hostgroup, no ladder, no routes, and the filter is not "this machine's". */
   function sharedMitigation(a) {
     var id = "at-mit-title", m = a.method || "none";
-    var kids = [title(id, a.active ? "at.mit.title" : "sh.p.mit.ended", [chip(m)])];
+    var kids = [title(id, a.stale ? "nav.bans" : a.active ? "at.mit.title" : "sh.p.mit.ended", [chip(m)])];
     if (m === "none") kids.push(note(I.t(a.active ? "at.mit.none" : "sh.p.none")));
     else if (a.dry_run) kids.push(note(I.t("sh.p.dry")));
     else if (a.active) kids.push(note(m === "dataplane" || m === "divert" ? I.t("sh.p.filter") : MIT_TEXT[m] ? I.t(MIT_TEXT[m]) : actName(m)));

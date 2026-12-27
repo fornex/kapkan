@@ -27,6 +27,8 @@ security-relevant.
   refuses the unknown key.
 - **Added** `api.public_url`: the address people open the console at. With it set, attack
   notifications link to the attack's page. Optional, no migration; an older binary refuses the key.
+- **Added** `api.share_ttl_hours` (default 72, `0` turns the links off) and `api.state_file` for
+  temporary read-only links to one attack. Optional, no migration; an older binary refuses the keys.
 
 ### Added
 
@@ -49,6 +51,10 @@ security-relevant.
 - The console asks for the token on a sign-in page instead of a browser prompt and says why a token
   was refused. "Remember on this device" (off by default) keeps the token until you sign out in
   Settings; signing out removes it from every tab of that browser.
+- An operator can share one attack by a temporary read-only link, for someone without a token, and
+  revoke it. The link opens that attack only and shows no hostgroup, network, router or other host.
+  Kapkan stores the hash of the link's token, and writes making and revoking a link to the audit
+  log. API: `/api/v1/shares` and, for the link's own token, `GET /api/v1/shared/attack`.
 
 ### Fixed
 
