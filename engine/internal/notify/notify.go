@@ -143,7 +143,7 @@ func (n *Notifier) buildPayload(event string, ev engine.Event, ban *mitigate.Ban
 		Mbps:           ev.Rates.Mbps,
 		FlowsPerSec:    ev.Rates.FlowsPerSec,
 		At:             ev.At,
-		Sample:         ev.Sample,
+		Sample:         ev.Sample.Brief(),
 		Classification: ev.Classification,
 	}
 	if ev.Target.IsValid() {

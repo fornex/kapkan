@@ -13,9 +13,19 @@ import (
 // topK is how many entries each aggregate in an attack sample keeps.
 const topK = 5
 
+// topAttribution is how many entries the "where from" aggregates keep: source
+// ASNs, source countries and entry interfaces. They are longer than topK
+// because a distributed attack has no dominant five, and the list is read to
+// decide whom to contact or what to filter upstream.
+const topAttribution = 50
+
 // sampleEntry is one slot of a shard's recent-flows ring.
 type sampleEntry struct {
-	f     flow.Flow
+	f flow.Flow
+	// rate is the sampling rate the detector counted f with: an interface
+	// sampled in both directions counts at half of f.SamplingRate (see
+	// config.InboundRate), and the sample's shares must agree with it.
+	rate  uint64
 	epoch int64
 	dir   int8
 }
@@ -50,6 +60,20 @@ type Counter struct {
 	Bytes   uint64 `json:"bytes"`
 }
 
+// InterfaceCounter is the part of an attack that crossed one interface of one
+// flow exporter: the input interface for an incoming attack, the output
+// interface for an outgoing one. The names come from the exporters block of the
+// config as it was at detection, "" when it has none. IfIndex 0 means the
+// exporter did not report the interface.
+type InterfaceCounter struct {
+	Exporter     string `json:"exporter"`
+	ExporterName string `json:"exporter_name,omitempty"`
+	IfIndex      uint32 `json:"if_index"`
+	Interface    string `json:"interface,omitempty"`
+	Packets      uint64 `json:"packets"`
+	Bytes        uint64 `json:"bytes"`
+}
+
 // AttackSample summarizes the buffered flows behind a detection at the
 // moment the threshold tripped: dominant sources, ports and protocols, plus
 // up to flows_per_attack raw records. Host samples list raw flows newest
@@ -67,10 +91,32 @@ type AttackSample struct {
 	// is configured; keys are "AS<num> <org>" (or "unknown" for sources the
 	// database could not place), so shares over all sources stay honest.
 	TopASNs []Counter `json:"top_asns,omitempty"`
+	// TopCountries ranks the source countries the same way, by ISO 3166-1
+	// alpha-2 code (or "unknown"). Populated only when a country database is
+	// configured.
+	TopCountries []Counter `json:"top_countries,omitempty"`
+	// TopInterfaces ranks the router interfaces the attack came through. A
+	// packet sampled at two routers is counted at both, unless
+	// sampling.boundary removes the second.
+	TopInterfaces []InterfaceCounter `json:"top_interfaces,omitempty"`
 	// TotalPackets is the untruncated sampling-corrected packet total of
 	// every matched flow — the denominator for shares, since the top-K
 	// lists above drop lighter keys.
 	TotalPackets uint64 `json:"total_packets"`
+}
+
+// Brief returns a copy whose attribution lists are cut to the topK of the other
+// aggregates, for messages: an alert names the main sources, the full lists are
+// in the API. The receiver is not modified; nil stays nil.
+func (s *AttackSample) Brief() *AttackSample {
+	if s == nil {
+		return nil
+	}
+	b := *s
+	b.TopASNs = b.TopASNs[:min(topK, len(b.TopASNs))]
+	b.TopCountries = b.TopCountries[:min(topK, len(b.TopCountries))]
+	b.TopInterfaces = b.TopInterfaces[:min(topK, len(b.TopInterfaces))]
+	return &b
 }
 
 // protoName renders an IP protocol number for samples.
@@ -90,8 +136,8 @@ func protoName(p uint8) string {
 }
 
 // sampleAggregator accumulates matching flows into an AttackSample. When geo
-// is non-nil it enriches captured raw flows with source ASN/country, and when
-// an ASN database is loaded (asn) it also aggregates per-source-ASN counters;
+// is non-nil it enriches captured raw flows with source ASN/country, and
+// aggregates per source ASN and per country when that database is loaded;
 // memo caches lookups so a flood from one address (or /24) hits the database
 // once.
 type sampleAggregator struct {
@@ -101,30 +147,42 @@ type sampleAggregator struct {
 	srcPorts     map[string]*Counter
 	dstPorts     map[string]*Counter
 	protocols    map[string]*Counter
-	asns         map[string]*Counter
+	asns         map[string]*Counter // nil without an ASN database
+	countries    map[string]*Counter // nil without a country database
+	interfaces   map[ifaceKey]*InterfaceCounter
 	totalPackets uint64
 
-	geo  geoip.Resolver
-	asn  bool // an ASN database is available: aggregate per-ASN
-	memo map[netip.Addr]geoip.Info
+	names *config.Config // names the exporters and their interfaces
+	geo   geoip.Resolver
+	memo  map[netip.Addr]geoip.Info
 }
 
-func newSampleAggregator(maxFlows int, geo geoip.Resolver) *sampleAggregator {
+// ifaceKey identifies one interface of one exporter.
+type ifaceKey struct {
+	exporter netip.Addr
+	ifIndex  uint32
+}
+
+func newSampleAggregator(maxFlows int, geo geoip.Resolver, names *config.Config) *sampleAggregator {
 	a := &sampleAggregator{
-		maxFlows:  maxFlows,
-		sources:   make(map[string]*Counter),
-		srcPorts:  make(map[string]*Counter),
-		dstPorts:  make(map[string]*Counter),
-		protocols: make(map[string]*Counter),
-		geo:       geo,
+		names:      names,
+		interfaces: make(map[ifaceKey]*InterfaceCounter),
+		maxFlows:   maxFlows,
+		sources:    make(map[string]*Counter),
+		srcPorts:   make(map[string]*Counter),
+		dstPorts:   make(map[string]*Counter),
+		protocols:  make(map[string]*Counter),
+		geo:        geo,
 	}
 	if geo != nil {
 		a.memo = make(map[netip.Addr]geoip.Info)
-		// Only build a per-ASN breakdown when AS data exists; a country-only
-		// database would otherwise bucket every source under "unknown".
+		// Only build a breakdown its database can fill; it would otherwise
+		// bucket every source under "unknown".
 		if geo.HasASN() {
-			a.asn = true
 			a.asns = make(map[string]*Counter)
+		}
+		if geo.HasCountry() {
+			a.countries = make(map[string]*Counter)
 		}
 	}
 	return a
@@ -153,6 +211,41 @@ func (a *sampleAggregator) lookup(addr netip.Addr) geoip.Info {
 	return info
 }
 
+// countryKey is asnKey for the country list.
+func countryKey(info geoip.Info) string {
+	if info.Country == "" {
+		return "unknown"
+	}
+	return info.Country
+}
+
+// sflowNoInterface is the first value of a compact sFlow v5 interface field that
+// is not an ifIndex: 0x3FFFFFFF stands for the device itself, and the two top
+// bits mark a discarded packet or one sent out of several interfaces.
+const sflowNoInterface = 0x3FFFFFFF
+
+// bumpInterface credits the interface the flow crossed at the network's edge.
+func (a *sampleAggregator) bumpInterface(f *flow.Flow, dir int8, packets, bytes uint64) {
+	if !f.Exporter.IsValid() {
+		return
+	}
+	k := ifaceKey{exporter: f.Exporter.Unmap(), ifIndex: f.InIf}
+	if dir == dirOut {
+		k.ifIndex = f.OutIf
+	}
+	if f.Wire == flow.ProtoSFlow5 && k.ifIndex >= sflowNoInterface {
+		k.ifIndex = 0
+	}
+	c := a.interfaces[k]
+	if c == nil {
+		c = &InterfaceCounter{Exporter: k.exporter.String(), IfIndex: k.ifIndex}
+		c.ExporterName, c.Interface = a.names.InterfaceName(k.exporter, k.ifIndex)
+		a.interfaces[k] = c
+	}
+	c.Packets += packets
+	c.Bytes += bytes
+}
+
 // asnKey renders one ASN bucket label for the top-ASN list. Sources the
 // database could not place fall into a single "unknown" bucket so percentage
 // shares cover all traffic, not just the resolvable part.
@@ -171,13 +264,10 @@ func asnKey(info geoip.Info) string {
 // is set and the cap allows, into the raw flow list. dir tells which
 // endpoint is the remote side: for incoming attacks the remote is the
 // source, for outgoing attacks it is the destination.
-func (a *sampleAggregator) add(f *flow.Flow, dir int8, capture bool) {
-	rate := f.SamplingRate
-	if rate == 0 {
-		rate = 1
-	}
-	packets := f.Packets * rate
-	bytes := f.Bytes * rate
+func (a *sampleAggregator) add(se *sampleEntry, capture bool) {
+	f, dir := &se.f, se.dir
+	packets := f.Packets * se.rate
+	bytes := f.Bytes * se.rate
 
 	a.totalPackets += packets
 	remote := f.SrcAddr
@@ -189,10 +279,15 @@ func (a *sampleAggregator) add(f *flow.Flow, dir int8, capture bool) {
 	bump(a.dstPorts, strconv.Itoa(int(f.DstPort)), packets, bytes)
 	bump(a.protocols, protoName(f.IPProto), packets, bytes)
 	// Attribute the attribution endpoint (the same "source" as TopSources:
-	// the remote attacker for incoming, the victim for outgoing) to its ASN.
-	if a.asn {
+	// the remote attacker for incoming, the victim for outgoing) to its ASN
+	// and country.
+	if a.asns != nil {
 		bump(a.asns, asnKey(a.lookup(remote)), packets, bytes)
 	}
+	if a.countries != nil {
+		bump(a.countries, countryKey(a.lookup(remote)), packets, bytes)
+	}
+	a.bumpInterface(f, dir, packets, bytes)
 
 	if capture && len(a.flows) < a.maxFlows {
 		sf := SampleFlow{
@@ -219,8 +314,12 @@ func (a *sampleAggregator) add(f *flow.Flow, dir int8, capture bool) {
 	}
 }
 
-// top returns the k heaviest counters by packets, descending.
+// top returns the k heaviest counters by packets, descending; nil for a nil map
+// (an aggregate this deployment has no database for).
 func top(m map[string]*Counter, k int) []Counter {
+	if m == nil {
+		return nil
+	}
 	out := make([]Counter, 0, len(m))
 	for _, c := range m {
 		out = append(out, *c)
@@ -237,23 +336,40 @@ func top(m map[string]*Counter, k int) []Counter {
 	return out
 }
 
+// topInterfaces is top for the interface counters.
+func topInterfaces(m map[ifaceKey]*InterfaceCounter, k int) []InterfaceCounter {
+	out := make([]InterfaceCounter, 0, len(m))
+	for _, c := range m {
+		out = append(out, *c)
+	}
+	sort.Slice(out, func(i, j int) bool {
+		if out[i].Packets != out[j].Packets {
+			return out[i].Packets > out[j].Packets
+		}
+		if out[i].Exporter != out[j].Exporter {
+			return out[i].Exporter < out[j].Exporter
+		}
+		return out[i].IfIndex < out[j].IfIndex
+	})
+	return out[:min(k, len(out))]
+}
+
 // sample finalizes the aggregation. It returns nil when nothing matched.
 func (a *sampleAggregator) sample() *AttackSample {
 	if len(a.flows) == 0 && len(a.sources) == 0 {
 		return nil
 	}
-	s := &AttackSample{
-		Flows:        a.flows,
-		TopSources:   top(a.sources, topK),
-		TopSrcPorts:  top(a.srcPorts, topK),
-		TopDstPorts:  top(a.dstPorts, topK),
-		Protocols:    top(a.protocols, topK),
-		TotalPackets: a.totalPackets,
+	return &AttackSample{
+		Flows:         a.flows,
+		TopSources:    top(a.sources, topK),
+		TopSrcPorts:   top(a.srcPorts, topK),
+		TopDstPorts:   top(a.dstPorts, topK),
+		Protocols:     top(a.protocols, topK),
+		TopASNs:       top(a.asns, topAttribution),
+		TopCountries:  top(a.countries, topAttribution),
+		TopInterfaces: topInterfaces(a.interfaces, topAttribution),
+		TotalPackets:  a.totalPackets,
 	}
-	if a.asn {
-		s.TopASNs = top(a.asns, topK)
-	}
-	return s
 }
 
 // scanRing walks one shard's ring newest-first, calling visit for every
@@ -293,7 +409,7 @@ func (e *Engine) collectHostSample(sh *shard, target netip.Addr, dir int, sinceE
 	if len(sh.ring) == 0 {
 		return nil
 	}
-	agg := newSampleAggregator(e.sampleFlows, e.geo)
+	agg := newSampleAggregator(e.sampleFlows, e.geo, e.store.Get())
 	d := int8(dir)
 	scanRing(sh, sinceEpoch, func(se *sampleEntry) {
 		if se.dir != d {
@@ -306,7 +422,7 @@ func (e *Engine) collectHostSample(sh *shard, target netip.Addr, dir int, sinceE
 		} else if se.f.DstAddr != target {
 			return
 		}
-		agg.add(&se.f, se.dir, true)
+		agg.add(se, true)
 	})
 	return agg.sample()
 }
@@ -382,7 +498,7 @@ func (e *Engine) collectByMatch(sinceEpoch int64, match func(*sampleEntry) bool)
 
 	quotas := groupQuotas(counts[:], total, e.sampleFlows)
 
-	agg := newSampleAggregator(e.sampleFlows, e.geo)
+	agg := newSampleAggregator(e.sampleFlows, e.geo, e.store.Get())
 	for i, sh := range e.shards {
 		if counts[i] == 0 {
 			continue
@@ -397,7 +513,7 @@ func (e *Engine) collectByMatch(sinceEpoch int64, match func(*sampleEntry) bool)
 			if capture {
 				taken++
 			}
-			agg.add(&se.f, se.dir, capture)
+			agg.add(se, capture)
 		})
 		sh.mu.Unlock()
 	}

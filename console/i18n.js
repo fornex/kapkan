@@ -105,6 +105,15 @@
     fps:  function (n) { return this.abbr(n, "fps"); },
     pct:  function (frac) { return this._nf0.format(Math.round(frac * 100)) + "%"; },
 
+    /* a country's name by its ISO 3166-1 code; the code where the browser has
+       no name for it */
+    country: function (code) {
+      try {
+        if (!this._rn || this._rnl !== this.locale) { this._rn = new Intl.DisplayNames([this.locale], { type: "region" }); this._rnl = this.locale; }
+        return this._rn.of(code) || code;
+      } catch (e) { return code; }
+    },
+
     /* humanized duration "22h 31m" (never raw seconds) */
     duration: function (sec) {
       sec = Math.max(0, Math.floor(sec));

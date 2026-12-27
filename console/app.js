@@ -768,7 +768,7 @@
     openAttack: function (a) {
       state.attackKey = K.atk.key(a);
       state.atkMetric = null;
-      state.expanded.delete("atk:flows");
+      state.expanded.forEach(function (k) { if (k === "atk:flows" || k.indexOf("atk:src:") === 0) state.expanded.delete(k); });
       actions.setView("attack");
       document.getElementById("main").scrollTop = 0;
     },

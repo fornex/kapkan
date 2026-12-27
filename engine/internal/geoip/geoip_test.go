@@ -109,6 +109,27 @@ func TestHasASN(t *testing.T) {
 	}
 }
 
+// TestHasCountry: the same for the country database.
+func TestHasCountry(t *testing.T) {
+	var nilDB *DB
+	if nilDB.HasCountry() {
+		t.Error("nil DB HasCountry() = true, want false")
+	}
+	for _, tc := range []struct {
+		asn, country string
+		want         bool
+	}{{"", countryDB, true}, {asnDB, "", false}} {
+		db, err := Open(tc.asn, tc.country)
+		if err != nil {
+			t.Fatalf("Open: %v", err)
+		}
+		t.Cleanup(func() { _ = db.Close() })
+		if db.HasCountry() != tc.want {
+			t.Errorf("Open(%q, %q).HasCountry() = %v, want %v", tc.asn, tc.country, db.HasCountry(), tc.want)
+		}
+	}
+}
+
 // TestCountryOnly: with only the country database, the AS stays zero.
 func TestCountryOnly(t *testing.T) {
 	db, err := Open("", countryDB)

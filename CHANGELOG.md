@@ -19,8 +19,31 @@ security-relevant.
 
 ## [Unreleased]
 
+### Config changes
+
+- **Added** `exporters` (`address`, `name`, `interfaces`): names for the routers that send flows and
+  for their interfaces, shown where an attack's page says which router and interface it came
+  through. Optional, no migration. Install the new binary before you add the block: an older one
+  refuses the unknown key.
+
+### Added
+
+- An attack's sample keeps up to 50 source networks (it kept 5) and, with a GeoIP country database,
+  up to 50 source countries: `top_asns` and `top_countries` in `/api/v1/attacks`. Notifications,
+  webhook payloads included, still carry the five largest of each. The attack's page lists networks,
+  countries and routers with their shares, five rows each until opened.
+- An attack's sample says which router and interface the attack came through (`top_interfaces`): the
+  input interface for an incoming attack, the output interface for an outgoing one. It needs nothing
+  but the flow telemetry; the new `exporters` block gives the numbers names. Tokens scoped to a
+  tenant do not see it. The `kapkan` webhook payload and the exec hook's input carry it too, so a
+  receiver outside your network learns those router addresses and interface numbers.
+- `GET /api/v1/attacks` is gzipped for a client that sends `Accept-Encoding: gzip`: the longer lists
+  about double a full response.
+
 ### Fixed
 
+- An attack's sample counted a router with `sampling.boundary[].egress_sampling` at twice its real
+  volume, which skewed the shares and `total_packets`. It now counts as the detector does.
 - A Telegram notification could be refused, and so never arrive, when a name in it contained `<` or
   `&`: an AS name from the GeoIP database, for one. Inserted text is now escaped.
 

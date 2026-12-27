@@ -830,16 +830,13 @@ textarea.input { height: auto; padding: 8px 12px; }
 .at-src__list { list-style: none; margin: 0; padding: 0; display: flex; flex-direction: column; gap: 10px; }
 .at-src__row { display: flex; flex-direction: column; gap: 6px; }
 .at-src__line { display: flex; justify-content: space-between; gap: var(--s-3); font-size: var(--t-sm); line-height: 18px; overflow-wrap: anywhere; }
-.at-src__pct { color: var(--muted); }
+.at-src__pct { flex: none; color: var(--muted); }
 .at-src__bar { display: block; height: 6px; border-radius: var(--r-pill); background: var(--inset); overflow: hidden; }
 .at-src__fill { display: block; height: 6px; border-radius: var(--r-pill); background: var(--border-strong); }
-.at-asns { display: flex; flex-wrap: wrap; gap: 6px; }
-.at-asn {
-  display: inline-flex; align-items: center; gap: 6px; height: 28px; max-width: 100%; padding: 0 10px; overflow: hidden;
-  border-radius: var(--r-pill); background: var(--inset); border: 1px solid var(--border);
-  font-size: var(--t-xs); white-space: nowrap; text-overflow: ellipsis;
-}
-.at-asn__pct { color: var(--muted); }
+.at-src__cols { display: grid; grid-template-columns: repeat(auto-fit, minmax(min(100%, 220px), 1fr)); gap: var(--s-5) var(--s-6); align-items: start; }
+.at-src__col { display: flex; flex-direction: column; gap: var(--s-5); }
+.at-src__rest { color: var(--muted); }
+.at-src { margin-bottom: var(--s-4); }
 /* the copy of the summary the old select-and-copy needs, out of sight */
 .at-clip { position: fixed; left: -9999px; top: 0; width: 1px; height: 1px; opacity: 0; }
 

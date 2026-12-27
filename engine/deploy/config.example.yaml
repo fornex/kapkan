@@ -57,6 +57,16 @@ sampling:
 #   - "198.51.100.7"
 #   - "198.51.100.8"
 
+# exporters: optional names for the routers that send flows and their interfaces.
+# An attack's page then says "border-1, uplink-a" instead of an address and an
+# interface number. address is what sampling.boundary calls exporter: the sFlow
+# agent address, or the source address of NetFlow/IPFIX. The number is the SNMP
+# ifIndex. Names only: this changes neither what is accepted nor what is counted.
+# exporters:
+#   - address: "192.0.2.21"
+#     name: "border-1"
+#     interfaces: { 101: "uplink-a", 102: "ix-b" }
+
 networks: # detection applies ONLY to destinations inside these prefixes
   - "203.0.113.0/24"
   - "2001:db8::/32"

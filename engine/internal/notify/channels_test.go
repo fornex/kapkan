@@ -375,11 +375,15 @@ func TestPayloadMatchesPublishedSchema(t *testing.T) {
 			Bytes: 468, Packets: 1, SamplingRate: 1000,
 			SrcASN: 64500, SrcOrg: "Evil Corp", SrcCountry: "RU",
 		}},
-		TopSources:  []engine.Counter{{Key: "198.51.100.7", Packets: 1, Bytes: 468}},
-		TopSrcPorts: []engine.Counter{{Key: "123", Packets: 1, Bytes: 468}},
-		TopDstPorts: []engine.Counter{{Key: "53", Packets: 1, Bytes: 468}},
-		Protocols:   []engine.Counter{{Key: "udp", Packets: 1, Bytes: 468}},
-		TopASNs:     []engine.Counter{{Key: "AS64500 Evil Corp", Packets: 1, Bytes: 468}},
+		TopSources:   []engine.Counter{{Key: "198.51.100.7", Packets: 1, Bytes: 468}},
+		TopSrcPorts:  []engine.Counter{{Key: "123", Packets: 1, Bytes: 468}},
+		TopDstPorts:  []engine.Counter{{Key: "53", Packets: 1, Bytes: 468}},
+		Protocols:    []engine.Counter{{Key: "udp", Packets: 1, Bytes: 468}},
+		TopASNs:      []engine.Counter{{Key: "AS64500 Evil Corp", Packets: 1, Bytes: 468}},
+		TopCountries: []engine.Counter{{Key: "RU", Packets: 1, Bytes: 468}},
+		TopInterfaces: []engine.InterfaceCounter{{
+			Exporter: "192.0.2.21", ExporterName: "border-1", IfIndex: 101, Interface: "uplink-a", Packets: 1, Bytes: 468,
+		}},
 	}
 	ev.Classification = &engine.Classification{Type: engine.AttackNTPAmplification, Confidence: 0.9, SrcPort: 123}
 	n := New(storeFrom(t, yamlWith("")), discardLogger())

@@ -119,7 +119,26 @@
         "protocols": { "$ref": "#/$defs/counters" },
         "top_asns": {
           "$ref": "#/$defs/counters",
-          "description": "Dominant source autonomous systems by sampling-corrected packets ('from which AS'). Present only when a GeoIP ASN database is configured; keys are 'AS<num> <org>' (or 'unknown' for sources the database could not place)."
+          "description": "Dominant source autonomous systems by sampling-corrected packets ('from which AS'). Present only when a GeoIP ASN database is configured; keys are 'AS<num> <org>' (or 'unknown' for sources the database could not place). At most 5 here; the API keeps up to 50."
+        },
+        "top_countries": {
+          "$ref": "#/$defs/counters",
+          "description": "Dominant source countries by sampling-corrected packets. Present only when a GeoIP country database is configured; keys are ISO 3166-1 alpha-2 codes (or 'unknown'). At most 5 here; the API keeps up to 50."
+        },
+        "top_interfaces": {
+          "type": "array",
+          "description": "Router interfaces the attack came through, by sampling-corrected packets: the input interface for an incoming attack, the output interface for an outgoing one. Names come from the config's exporters block. At most 5 here; the API keeps up to 50.",
+          "items": {
+            "type": "object",
+            "properties": {
+              "exporter": { "type": "string", "description": "Address of the router that exported the flows." },
+              "exporter_name": { "type": "string", "description": "Its configured name; absent when it has none." },
+              "if_index": { "type": "integer", "description": "SNMP ifIndex; 0 when the router did not report it." },
+              "interface": { "type": "string", "description": "The interface's configured name; absent when it has none." },
+              "packets": { "type": "integer" },
+              "bytes": { "type": "integer" }
+            }
+          }
         },
         "total_packets": {
           "type": "integer",

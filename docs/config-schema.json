@@ -523,6 +523,32 @@
       "type": "array",
       "x-optional": true
     },
+    "exporters": {
+      "items": {
+        "additionalProperties": false,
+        "properties": {
+          "address": {
+            "type": "string"
+          },
+          "interfaces": {
+            "additionalProperties": {
+              "type": "string"
+            },
+            "propertyNames": {
+              "pattern": "^[1-9][0-9]*$"
+            },
+            "type": "object",
+            "x-optional": true
+          },
+          "name": {
+            "type": "string"
+          }
+        },
+        "type": "object"
+      },
+      "type": "array",
+      "x-optional": true
+    },
     "flow_sources": {
       "items": {
         "type": "string"

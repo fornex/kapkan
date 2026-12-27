@@ -2,8 +2,11 @@ package api
 
 import (
 	"bytes"
+	"compress/gzip"
 	"context"
 	"encoding/json"
+	"fmt"
+	"io"
 	"net/http"
 	"net/http/httptest"
 	"os"
@@ -1111,6 +1114,105 @@ func groupAttackNames(t *testing.T, body []byte) map[string]bool {
 		}
 	}
 	return out
+}
+
+// TestAttacksGzip: a full list of large attacks travels compressed to a client
+// that accepts it, byte for byte the same document, and plain to one that does
+// not.
+func TestAttacksGzip(t *testing.T) {
+	s := testServer(t, storeFromYAML(t, apiYAML))
+	h := s.Handler()
+	asns := make([]engine.Counter, 50)
+	for i := range asns {
+		asns[i] = engine.Counter{Key: fmt.Sprintf("AS%d Example Network %d", 64500+i, i), Packets: uint64(1000 * (50 - i)), Bytes: uint64(900000 * (50 - i))}
+	}
+	for i := 0; i < maxRecentAttacks; i++ {
+		ev := engine.Event{Scope: engine.ScopeHost, Target: netip.AddrFrom4([4]byte{203, 0, 113, byte(i)}), Group: "global", At: time.Now(),
+			Sample: &engine.AttackSample{TopASNs: asns, TotalPackets: 1}}
+		s.RecordAttackStarted(ev, nil)
+		s.RecordAttackEnded(ev, nil)
+	}
+	get := func(enc string) *httptest.ResponseRecorder {
+		req := httptest.NewRequest(http.MethodGet, "/api/v1/attacks", nil)
+		req.Header.Set("Accept-Encoding", enc)
+		rec := httptest.NewRecorder()
+		h.ServeHTTP(rec, req)
+		return rec
+	}
+	plain, packed := get("identity"), get("gzip, deflate, br")
+	if e := plain.Header().Get("Content-Encoding"); e != "" {
+		t.Fatalf("plain Content-Encoding = %q", e)
+	}
+	if e := packed.Header().Get("Content-Encoding"); e != "gzip" {
+		t.Fatalf("Content-Encoding = %q, want gzip", e)
+	}
+	size := packed.Body.Len()
+	zr, err := gzip.NewReader(packed.Body)
+	if err != nil {
+		t.Fatal(err)
+	}
+	got, err := io.ReadAll(zr)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if !bytes.Equal(got, plain.Body.Bytes()) {
+		t.Error("the compressed document differs from the plain one")
+	}
+	if size*5 > len(got) {
+		t.Errorf("compressed %d of %d bytes, want at least five times less", size, len(got))
+	}
+}
+
+func TestAcceptsGzip(t *testing.T) {
+	for header, want := range map[string]bool{
+		"":                       false,
+		"gzip":                   true,
+		"gzip, deflate, br":      true,
+		"br;q=1.0, GZIP;q=0.5":   true,
+		"gzip;q=0":               false,
+		"gzip ; q=0.000, br":     false,
+		"identity, *":            false,
+		"x-gzip-other":           false,
+		"deflate, gzip;q=banana": false,
+	} {
+		if got := acceptsGzip([]string{header}); got != want {
+			t.Errorf("acceptsGzip(%q) = %v, want %v", header, got, want)
+		}
+	}
+}
+
+// TestTenantDoesNotSeeRouters: where an attack entered describes the operator's
+// network, so a tenant's token gets the sample without it; an unscoped one gets
+// it, before and after a tenant asked.
+func TestTenantDoesNotSeeRouters(t *testing.T) {
+	t.Setenv("K_ADMIN", "admin-secret")
+	t.Setenv("K_A", "a-secret")
+	t.Setenv("K_B", "b-secret")
+	s := testServer(t, storeFromYAML(t, tenantAPIYAML()))
+	h := s.Handler()
+	ev := engine.Event{Kind: engine.AttackStarted, Scope: engine.ScopeHost, Target: netip.MustParseAddr("203.0.113.10"), Group: "custA-web", At: time.Now(),
+		Sample: &engine.AttackSample{
+			TopCountries:  []engine.Counter{{Key: "RU", Packets: 1}},
+			TopInterfaces: []engine.InterfaceCounter{{Exporter: "192.0.2.21", ExporterName: "border-1", IfIndex: 101, Packets: 1}},
+			TotalPackets:  1,
+		}}
+	s.RecordAttackStarted(ev, nil)
+	get := func(token string) string {
+		return reqWith(h, http.MethodGet, "/api/v1/attacks", "", token, "").Body.String()
+	}
+	check := func(state string) {
+		t.Helper()
+		if b := get("a-secret"); strings.Contains(b, "top_interfaces") || strings.Contains(b, "border-1") || !strings.Contains(b, `"top_countries"`) {
+			t.Errorf("%s: a tenant's sample must have countries and no routers:\n%s", state, b)
+		}
+		if b := get("admin-secret"); !strings.Contains(b, `"exporter_name":"border-1"`) {
+			t.Errorf("%s: an unscoped token lost the routers:\n%s", state, b)
+		}
+	}
+	check("active")
+	ev.Kind = engine.AttackEnded
+	s.RecordAttackEnded(ev, nil)
+	check("ended")
 }
 
 // TestTenantScoping is the core cross-tenant isolation test: a scoped token

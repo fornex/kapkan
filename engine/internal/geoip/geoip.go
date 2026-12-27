@@ -33,12 +33,13 @@ type Info struct {
 // Resolver attributes an address to an autonomous system and country. The nil
 // Resolver is never called by the engine; a real Resolver returns ok=false for
 // any address it cannot place (private ranges, gaps in the database, etc.).
-// HasASN reports whether AS attribution is available at all, so consumers can
-// avoid surfacing a degenerate "every source is unknown" breakdown when only a
-// country database is loaded.
+// HasASN and HasCountry report whether that attribution is available at all, so
+// consumers can avoid surfacing a degenerate "every source is unknown"
+// breakdown when only the other database is loaded.
 type Resolver interface {
 	Lookup(netip.Addr) (Info, bool)
 	HasASN() bool
+	HasCountry() bool
 }
 
 // asnRecord mirrors the GeoLite2-ASN record shape.
@@ -163,6 +164,9 @@ func ASNNetworks(path string, asns []uint32) ([]netip.Prefix, map[uint32]int, er
 // DB) means Lookup can never populate Info.ASN, so callers should not present a
 // per-ASN breakdown.
 func (d *DB) HasASN() bool { return d != nil && d.asn != nil }
+
+// HasCountry is HasASN for the country database.
+func (d *DB) HasCountry() bool { return d != nil && d.country != nil }
 
 // Close releases the mmap-ed database files. It is safe to call on a nil DB or
 // with either reader absent.
