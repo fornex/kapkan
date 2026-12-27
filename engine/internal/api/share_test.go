@@ -194,12 +194,15 @@ func TestShareOutlivesTheList(t *testing.T) {
 	}
 	end := ev
 	end.Kind, end.StartedAt, end.At = engine.AttackEnded, began, time.Now()
-	s.RecordAttackEnded(end, &mitigate.Ban{State: mitigate.BanWithdrawn})
+	s.RecordAttackEnded(end, &mitigate.Ban{State: mitigate.BanWithdrawn, Method: "blackhole"})
 	for i := 0; i < maxRecentAttacks; i++ {
 		s.RecordAttackEnded(shareEvent("203.0.113.12", began.Add(-time.Duration(i+1)*time.Second)), nil)
 	}
 	if _, ok := s.attackByID(ev.ID()); ok {
 		t.Fatal("the attack is still in the ring: the test proves nothing")
+	}
+	if err := s.shares.save(); err != nil { // the event saved in the background
+		t.Fatal(err)
 	}
 	raw, err := os.ReadFile(path)
 	if err != nil || strings.Contains(string(raw), m.Token) {
@@ -210,7 +213,7 @@ func TestShareOutlivesTheList(t *testing.T) {
 	}
 	for name, srv := range map[string]*Server{"same process": s, "after a restart": shareServer(t, extra)} {
 		code, a, body := openShare(t, srv, m.Token)
-		if code != http.StatusOK || a.Active || a.EndedAt == nil || a.Target != "203.0.113.10" {
+		if code != http.StatusOK || a.Active || a.EndedAt == nil || a.Method != "blackhole" || a.Target != "203.0.113.10" {
 			t.Errorf("%s: %d %s", name, code, body)
 		}
 		if code, _, _ := openShare(t, srv, closed.Token); code != http.StatusUnauthorized {
@@ -277,23 +280,107 @@ func TestShareExpiryAndRefusals(t *testing.T) {
 	}
 }
 
-// TestShareRevokeUnsaved: a revocation the file did not take says so.
+// TestShareRevokeUnsaved: a revocation the file did not take says so, and asking
+// again completes it.
 func TestShareRevokeUnsaved(t *testing.T) {
 	dir := filepath.Join(t.TempDir(), "d")
 	if err := os.Mkdir(dir, 0o700); err != nil {
 		t.Fatal(err)
 	}
-	s := shareServer(t, "  state_file: \""+filepath.Join(dir, "shares.json")+"\"\n")
+	path := filepath.Join(dir, "shares.json")
+	extra := "  state_file: \"" + path + "\"\n"
+	s := shareServer(t, extra)
 	ev := shareEvent("203.0.113.10", time.Now())
 	s.RecordAttackStarted(ev, nil)
 	m := makeShare(t, s, "ops-secret", ev.ID())
-	if err := os.RemoveAll(dir); err != nil {
+	// A directory in the temp file's place: every write fails, the file stays.
+	if err := os.Mkdir(path+".tmp", 0o700); err != nil {
 		t.Fatal(err)
 	}
-	if rec := reqWith(s.Handler(), http.MethodDelete, "/api/v1/shares/"+m.ID, "", "ops-secret", ""); rec.Code != http.StatusInternalServerError {
-		t.Errorf("unsaved revocation = %d, want 500", rec.Code)
+	revoke := func() int {
+		return reqWith(s.Handler(), http.MethodDelete, "/api/v1/shares/"+m.ID, "", "ops-secret", "").Code
+	}
+	if code := revoke(); code != http.StatusInternalServerError {
+		t.Errorf("unsaved revocation = %d, want 500", code)
 	}
 	if code, _, _ := openShare(t, s, m.Token); code != http.StatusUnauthorized {
 		t.Errorf("the link still opens: %d", code)
+	}
+	if err := os.RemoveAll(path + ".tmp"); err != nil {
+		t.Fatal(err)
+	}
+	if code := revoke(); code != http.StatusOK {
+		t.Errorf("revoking again = %d, want 200", code)
+	}
+	if code, _, _ := openShare(t, shareServer(t, extra), m.Token); code != http.StatusUnauthorized {
+		t.Errorf("the revoked link opens after a restart: %d", code)
+	}
+}
+
+// TestShareRevokedAfterMovingTheFile: a link revoked after api.state_file moved
+// does not come back with the old file.
+func TestShareRevokedAfterMovingTheFile(t *testing.T) {
+	a, b := filepath.Join(t.TempDir(), "a.json"), filepath.Join(t.TempDir(), "b.json")
+	extra := "  state_file: \"" + a + "\"\n"
+	for _, to := range []string{b, ""} {
+		s := shareServer(t, extra)
+		ev := shareEvent("203.0.113.10", time.Now())
+		s.RecordAttackStarted(ev, nil)
+		m := makeShare(t, s, "ops-secret", ev.ID())
+		s.shares.setPath(to, time.Now())
+		if _, ok := s.shares.find(m.Token, time.Now()); !ok {
+			t.Fatalf("moving the file to %q closed the link", to)
+		}
+		if err := s.shares.revoke(shareHash(m.Token)); err != nil {
+			t.Fatal(err)
+		}
+		if code, _, _ := openShare(t, shareServer(t, extra), m.Token); code != http.StatusUnauthorized {
+			t.Errorf("moved to %q: the revoked link opens again: %d", to, code)
+		}
+	}
+}
+
+// TestShareKeepsTheEndingMethod: what the attack ended with stays on its page
+// when the address is banned again, and a ban lifted before the end is not it.
+func TestShareKeepsTheEndingMethod(t *testing.T) {
+	s := shareServer(t, "")
+	ev := shareEvent("203.0.113.10", time.Now().Add(-time.Minute))
+	s.RecordAttackStarted(ev, &mitigate.Ban{State: mitigate.BanActive}) // the alert rung: no method yet
+	m := makeShare(t, s, "ops-secret", ev.ID())
+	end := ev
+	end.Kind, end.StartedAt, end.At = engine.AttackEnded, ev.At, time.Now()
+	s.RecordAttackEnded(end, &mitigate.Ban{State: mitigate.BanWithdrawn, Method: "flowspec"})
+	if rec := reqWith(s.Handler(), http.MethodPost, "/api/v1/ban", `{"ip":"203.0.113.10"}`, "ops-secret", "application/json"); rec.Code != http.StatusOK {
+		t.Fatalf("ban = %d %s", rec.Code, rec.Body)
+	}
+	if _, a, _ := openShare(t, s, m.Token); a.Method != "flowspec" {
+		t.Errorf("method = %q, want the one the attack ended with", a.Method)
+	}
+	lifted := shareEvent("203.0.113.11", ev.At)
+	s.RecordAttackStarted(lifted, &mitigate.Ban{State: mitigate.BanActive, Method: "blackhole"})
+	m = makeShare(t, s, "ops-secret", lifted.ID())
+	lifted.Kind, lifted.StartedAt, lifted.At = engine.AttackEnded, lifted.At, time.Now()
+	s.RecordAttackEnded(lifted, nil) // the mitigator holds no ban any more
+	if _, a, _ := openShare(t, s, m.Token); a.Method != "none" {
+		t.Errorf("lifted before the end: method = %q, want none", a.Method)
+	}
+}
+
+// TestShareTenantShareOfTheBook: one tenant cannot use up every link, and is not
+// told which of the deployment's tokens shared its attack.
+func TestShareTenantShareOfTheBook(t *testing.T) {
+	s := shareServer(t, "")
+	ev := shareEvent("203.0.113.10", time.Now())
+	s.RecordAttackStarted(ev, nil)
+	makeShare(t, s, "ops-secret", ev.ID())
+	for i := 0; i < maxSharesPerTenant; i++ {
+		makeShare(t, s, "ta-secret", ev.ID())
+	}
+	if rec := reqWith(s.Handler(), http.MethodPost, "/api/v1/shares", `{"attack_id":"`+ev.ID()+`"}`, "ta-secret", "application/json"); rec.Code != http.StatusConflict {
+		t.Errorf("past the tenant's part = %d, want 409", rec.Code)
+	}
+	makeShare(t, s, "ops-secret", ev.ID())
+	if body := reqWith(s.Handler(), http.MethodGet, "/api/v1/shares", "", "ta-secret", "").Body.String(); strings.Contains(body, `"ops"`) || !strings.Contains(body, `"ta"`) {
+		t.Errorf("creators as a tenant sees them: %s", body)
 	}
 }

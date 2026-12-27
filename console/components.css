@@ -1087,3 +1087,5 @@ textarea.input { height: auto; padding: 8px 12px; }
 .brand.is-static { cursor: default; }
 .share-note { margin: 0 0 var(--s-4); padding: var(--s-3) var(--s-4); background: var(--elevated); border: 1px solid var(--border-strong); border-radius: var(--r-lg); }
 .share-foot { margin-top: var(--s-5); font-size: var(--t-sm); color: var(--muted); }
+.share__list.is-card { max-height: none; }
+.share__list.is-card li:first-child { padding-top: 0; }

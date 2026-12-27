@@ -1389,7 +1389,7 @@ type API struct {
 	Tokens []APIToken `yaml:"tokens"`
 
 	// ShareTTLHours is how long a temporary read-only link to one attack lives
-	// (default 72, at most 720). 0 turns the links off, the open ones included.
+	// (default 72, at most 720). While it is 0 no link opens and none can be made.
 	ShareTTLHours int `yaml:"share_ttl_hours"`
 	// StateFile is a writable absolute path where the links are kept (the hash
 	// of each link's token and a copy of its attack), so they survive a restart.

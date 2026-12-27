@@ -16,6 +16,7 @@ import (
 	"sort"
 	"strings"
 	"sync"
+	"sync/atomic"
 	"time"
 
 	"github.com/kapkan-io/kapkan/internal/config"
@@ -33,10 +34,12 @@ const (
 	// shareTokenPrefix tells a share's token from an API token in a leak scan.
 	shareTokenPrefix = "kps_"
 	// maxShares bounds the live links: each keeps a copy of its attack.
-	maxShares         = 200
-	maxShareBodyBytes = 4 << 10
-	shareStateKind    = "kapkan-attack-shares"
-	shareStateVersion = 1
+	maxShares = 200
+	// maxSharesPerTenant keeps one tenant from using all of them up.
+	maxSharesPerTenant = 50
+	maxShareBodyBytes  = 4 << 10
+	shareStateKind     = "kapkan-attack-shares"
+	shareStateVersion  = 1
 	// shareRefused is the one answer to every token that opens nothing, so it
 	// does not tell an expired link from one that never was.
 	shareRefused = "this link has expired, was revoked or never existed"
@@ -87,12 +90,14 @@ type sharedSample struct {
 // attackShare is one live link as it is kept, in memory and in the state file.
 type attackShare struct {
 	// ID names the link for the list and for revoking it. Not a secret.
-	ID        string    `json:"id"`
-	TokenHash string    `json:"token_sha256"`
-	AttackID  string    `json:"attack_id"`
-	CreatedBy string    `json:"created_by"`
-	CreatedAt time.Time `json:"created_at"`
-	ExpiresAt time.Time `json:"expires_at"`
+	ID        string `json:"id"`
+	TokenHash string `json:"token_sha256"`
+	AttackID  string `json:"attack_id"`
+	CreatedBy string `json:"created_by"`
+	// CreatorTenant is the creator's own scope ("" = an unscoped operator).
+	CreatorTenant string    `json:"creator_tenant,omitempty"`
+	CreatedAt     time.Time `json:"created_at"`
+	ExpiresAt     time.Time `json:"expires_at"`
 	// Scope, Target and Group decide which operators see the link.
 	Scope  engine.Scope `json:"scope"`
 	Target netip.Addr   `json:"target"`
@@ -117,29 +122,43 @@ type shareState struct {
 	Shares  []attackShare `json:"shares"`
 }
 
-// shareBook holds the live links, by token hash. Its lock is a leaf: nothing
-// is called under it that takes Server.mu.
+// shareBook holds the live links, by token hash. Its locks are leaves: nothing
+// is called under them that takes Server.mu. mu guards the memory and is never
+// held across a write, so a slow disk stops neither the attack events nor a
+// reader; saveMu puts the writes in order.
 type shareBook struct {
 	mu     sync.Mutex
 	shares map[string]*attackShare
-	// revoked remembers the links closed by hand until they would have expired,
-	// so a state file read later cannot open them again.
-	revoked map[string]time.Time
+	// revoked remembers the links closed by hand until they would have expired:
+	// a state file read later cannot open them again, and asking once more for
+	// a revocation that was not saved completes it.
+	revoked map[string]attackShare
 	// path is api.state_file ("" = memory only); unusable says its content is
-	// not ours and must not be overwritten.
+	// not ours and must not be overwritten. dirty: memory holds what the file
+	// does not.
 	path     string
 	unusable bool
-	log      *slog.Logger
+	dirty    bool
+	// left are state files this process wrote and the config no longer names.
+	// Each is emptied: a link revoked since would come back with it.
+	left map[string]bool
+
+	saveMu sync.Mutex
+	saving atomic.Bool
+	log    *slog.Logger
 }
 
 func newShareBook(log *slog.Logger) *shareBook {
 	return &shareBook{
-		shares: map[string]*attackShare{}, revoked: map[string]time.Time{},
+		shares: map[string]*attackShare{}, revoked: map[string]attackShare{}, left: map[string]bool{},
 		log: log.With("component", "attack-shares"),
 	}
 }
 
-var errShareLimit = errors.New("too many live links")
+var (
+	errShareLimit       = errors.New("too many live links")
+	errShareTenantLimit = errors.New("too many live links of one tenant")
+)
 
 func shareHash(token string) string {
 	sum := sha256.Sum256([]byte(token))
@@ -150,72 +169,130 @@ func shareHash(token string) string {
 // merging its links with the ones in memory (a reload may set the path).
 func (b *shareBook) setPath(path string, now time.Time) {
 	b.mu.Lock()
-	defer b.mu.Unlock()
 	if path == b.path {
+		b.mu.Unlock()
 		return
 	}
+	if b.path != "" && !b.unusable {
+		b.left[b.path] = true
+	}
+	delete(b.left, path)
 	b.path, b.unusable = path, false
-	if path == "" {
-		return
-	}
-	raw, err := os.ReadFile(path)
-	switch {
-	case errors.Is(err, os.ErrNotExist), err == nil && len(bytes.TrimSpace(raw)) == 0:
-	case err != nil:
-		b.unusable = true
-		b.log.Error("api.state_file unreadable; links to attacks last until the next restart", "path", path, "err", err)
-		return
-	default:
-		var st shareState
-		if json.Unmarshal(raw, &st) != nil || st.Kind != shareStateKind || st.Version != shareStateVersion {
-			b.unusable = true
-			b.log.Error("api.state_file is not a file of attack links; refusing to overwrite it, links last until the next restart", "path", path)
-			return
-		}
-		for i := range st.Shares {
-			sh := st.Shares[i]
-			_, gone := b.revoked[sh.TokenHash]
-			if _, have := b.shares[sh.TokenHash]; sh.valid() && !gone && !have {
-				b.shares[sh.TokenHash] = &sh
-			}
-		}
+	if path != "" {
+		b.readLocked()
 	}
 	b.sweepLocked(now)
-	_ = b.saveLocked()
+	b.dirty = true
+	b.mu.Unlock()
+	_ = b.save()
 }
 
-// sweepLocked drops what has expired and reports whether anything did.
-func (b *shareBook) sweepLocked(now time.Time) bool {
-	swept := false
+func (b *shareBook) readLocked() {
+	raw, err := os.ReadFile(b.path)
+	if errors.Is(err, os.ErrNotExist) || err == nil && len(bytes.TrimSpace(raw)) == 0 {
+		return
+	}
+	if err != nil {
+		b.unusable = true
+		b.log.Error("api.state_file unreadable; links to attacks last until the next restart", "path", b.path, "err", err)
+		return
+	}
+	var st shareState
+	if json.Unmarshal(raw, &st) != nil || st.Kind != shareStateKind || st.Version != shareStateVersion {
+		b.unusable = true
+		b.log.Error("api.state_file is not a file of attack links; refusing to overwrite it, links last until the next restart", "path", b.path)
+		return
+	}
+	for i := range st.Shares {
+		sh := st.Shares[i]
+		_, gone := b.revoked[sh.TokenHash]
+		if _, have := b.shares[sh.TokenHash]; sh.valid() && !gone && !have {
+			b.shares[sh.TokenHash] = &sh
+		}
+	}
+}
+
+// sweepLocked drops what has expired.
+func (b *shareBook) sweepLocked(now time.Time) {
 	for h, sh := range b.shares {
 		if !now.Before(sh.ExpiresAt) {
 			delete(b.shares, h)
-			swept = true
+			b.dirty = true
 		}
 	}
-	for h, until := range b.revoked {
-		if !now.Before(until) {
+	for h, sh := range b.revoked {
+		if !now.Before(sh.ExpiresAt) {
 			delete(b.revoked, h)
 		}
 	}
-	return swept
 }
 
-// saveLocked writes the whole book. Memory only and a file that is not ours are
-// not errors: in both a restart forgets every link, which is the safe side.
-func (b *shareBook) saveLocked() error {
-	if b.path == "" || b.unusable {
+// save writes what memory holds and the file does not. What fails is tried
+// again by the next save. Memory only and a file that is not ours are not
+// errors: in both a restart forgets every link, which is the safe side.
+func (b *shareBook) save() error {
+	b.saveMu.Lock()
+	defer b.saveMu.Unlock()
+	b.mu.Lock()
+	path, write, list := b.path, b.dirty && b.path != "" && !b.unusable, b.listLocked()
+	left := make([]string, 0, len(b.left))
+	for p := range b.left {
+		left = append(left, p)
+	}
+	b.dirty = false
+	b.mu.Unlock()
+
+	var failed error
+	for _, p := range left {
+		err := emptyShares(p)
+		if err != nil {
+			failed = err
+			b.log.Error("emptying the previous api.state_file failed: putting it back in the config would open its links again", "path", p, "err", err)
+			continue
+		}
+		b.mu.Lock()
+		delete(b.left, p)
+		b.mu.Unlock()
+	}
+	if write {
+		if err := writeShares(path, list); err != nil {
+			failed = err
+			b.log.Error("saving attack links failed", "path", path, "err", err)
+			b.mu.Lock()
+			b.dirty = true
+			b.mu.Unlock()
+		}
+	}
+	return failed
+}
+
+func writeShares(path string, list []attackShare) error {
+	raw, err := json.Marshal(shareState{Kind: shareStateKind, Version: shareStateVersion, Shares: list})
+	if err != nil {
+		return err
+	}
+	return writePrivateFile(path, append(raw, '\n'))
+}
+
+func emptyShares(path string) error {
+	if _, err := os.Stat(path); errors.Is(err, os.ErrNotExist) {
 		return nil
 	}
-	st := shareState{Kind: shareStateKind, Version: shareStateVersion, Shares: b.listLocked()}
-	raw, err := json.Marshal(st)
-	if err == nil {
-		err = writePrivateFile(b.path, append(raw, '\n'))
+	return writeShares(path, []attackShare{})
+}
+
+// saveSoon saves in the background, for the callers that must not wait for a
+// disk: the attack events and the reads.
+func (b *shareBook) saveSoon() {
+	b.mu.Lock()
+	need := len(b.left) > 0 || b.dirty && b.path != "" && !b.unusable
+	b.mu.Unlock()
+	if need && !b.saving.Swap(true) {
+		go func() {
+			b.saving.Store(false) // before the save: a change made during it asks for another
+			_ = b.save()
+		}()
 	}
-	if err != nil {
-		b.log.Error("saving attack links failed", "path", b.path, "err", err)
-	}
-	return err
 }
 
 // listLocked copies the links, newest first.
@@ -235,11 +312,11 @@ func (b *shareBook) listLocked() []attackShare {
 
 func (b *shareBook) list(now time.Time) []attackShare {
 	b.mu.Lock()
-	defer b.mu.Unlock()
-	if b.sweepLocked(now) {
-		_ = b.saveLocked()
-	}
-	return b.listLocked()
+	b.sweepLocked(now)
+	out := b.listLocked()
+	b.mu.Unlock()
+	b.saveSoon()
+	return out
 }
 
 // add keeps a new link and returns its token, which exists nowhere else.
@@ -254,15 +331,34 @@ func (b *shareBook) add(sh attackShare, now time.Time) (attackShare, string, err
 	}
 	token := shareTokenPrefix + base64.RawURLEncoding.EncodeToString(secret[:])
 	sh.ID, sh.TokenHash = hex.EncodeToString(id[:]), shareHash(token)
+	if err := b.insert(sh, now); err != nil {
+		return sh, "", err
+	}
+	_ = b.save() // logged; the link works until a restart all the same
+	return sh, token, nil
+}
+
+func (b *shareBook) insert(sh attackShare, now time.Time) error {
 	b.mu.Lock()
 	defer b.mu.Unlock()
 	b.sweepLocked(now)
 	if len(b.shares) >= maxShares {
-		return sh, "", errShareLimit
+		return errShareLimit
+	}
+	if sh.CreatorTenant != "" {
+		n := 0
+		for _, have := range b.shares {
+			if have.CreatorTenant == sh.CreatorTenant {
+				n++
+			}
+		}
+		if n >= maxSharesPerTenant {
+			return errShareTenantLimit
+		}
 	}
 	b.shares[sh.TokenHash] = &sh
-	_ = b.saveLocked() // logged; the link works until a restart all the same
-	return sh, token, nil
+	b.dirty = true
+	return nil
 }
 
 // find returns the live link a token opens.
@@ -276,16 +372,34 @@ func (b *shareBook) find(token string, now time.Time) (attackShare, bool) {
 	return *sh, true
 }
 
-// revoke closes the link for good. An error means the state file still holds
-// it: closed now, but a restart would open it again.
-func (b *shareBook) revoke(hash string) error {
+// byID returns a link by its public name, open or already revoked.
+func (b *shareBook) byID(id string) (attackShare, bool) {
 	b.mu.Lock()
 	defer b.mu.Unlock()
-	if sh := b.shares[hash]; sh != nil {
-		b.revoked[hash] = sh.ExpiresAt
-		delete(b.shares, hash)
+	for _, sh := range b.shares {
+		if sh.ID == id {
+			return *sh, true
+		}
 	}
-	return b.saveLocked()
+	for _, sh := range b.revoked {
+		if sh.ID == id {
+			return sh, true
+		}
+	}
+	return attackShare{}, false
+}
+
+// revoke closes the link for good. An error means a state file still holds it:
+// closed now, but a restart could open it again. Revoking once more retries.
+func (b *shareBook) revoke(hash string) error {
+	b.mu.Lock()
+	if sh := b.shares[hash]; sh != nil {
+		b.revoked[hash] = *sh
+		delete(b.shares, hash)
+		b.dirty = true
+	}
+	b.mu.Unlock()
+	return b.save()
 }
 
 // has reports whether any live link shows the attack.
@@ -301,16 +415,16 @@ func (b *shareBook) has(attackID string) bool {
 }
 
 // keep stores the attack's last copy on each of its links.
-func (b *shareBook) keep(attackID string, v sharedAttack, now time.Time) {
+func (b *shareBook) keep(attackID string, v sharedAttack) {
 	b.mu.Lock()
-	defer b.mu.Unlock()
-	b.sweepLocked(now)
 	for _, sh := range b.shares {
 		if sh.AttackID == attackID {
 			sh.Attack = v
+			b.dirty = true
 		}
 	}
-	_ = b.saveLocked()
+	b.mu.Unlock()
+	b.saveSoon()
 }
 
 // attackByID finds an attack among the live and the recent ones.
@@ -371,50 +485,43 @@ func attackPrefix(id string) string {
 	return subject
 }
 
-// sharedMitigation says what is, or was, done about the attack: its ban's
-// method now, which climbs the ladder while the attack record's does not.
+// sharedMitigation says what is, or was, done about the attack. A live one has
+// its live ban, whose method climbs the ladder while the attack record's does
+// not; an ended one has what recordEnded noted, since a later attack on the
+// address replaces the ban.
 func (s *Server) sharedMitigation(a Attack) (method string, dryRun bool) {
-	const none = "none"
+	if !a.Active {
+		return a.endMethod, a.endDryRun
+	}
 	if a.Scope == engine.ScopeGroup {
-		return none, false
+		return methodNone, false
 	}
 	prefix := attackPrefix(a.ID)
-	var ban *mitigate.Ban
-	all := s.mit.Snapshot()
-	for i := range all {
-		b := &all[i]
-		if a.Scope == engine.ScopePrefix {
-			if b.Prefix.String() != prefix {
-				continue
-			}
-		} else if b.Target != a.Target || !b.Prefix.IsSingleIP() {
-			continue
-		}
-		// A live attack has the live ban, whenever it began; an ended one has
-		// the ban that began with it.
-		if a.Active && b.State == mitigate.BanActive ||
-			!a.Active && !b.StartedAt.Before(a.StartedAt.Add(-5*time.Second)) && !b.StartedAt.After(a.EndedAt) {
-			if ban == nil || b.StartedAt.After(ban.StartedAt) {
-				ban = b
-			}
+	for _, b := range s.mit.ActiveBans() {
+		if a.Scope == engine.ScopePrefix && b.Prefix.String() == prefix ||
+			a.Scope != engine.ScopePrefix && b.Target == a.Target && b.Prefix.IsSingleIP() {
+			return s.methodOf(&b)
 		}
 	}
-	switch {
-	case ban != nil && ban.State != mitigate.BanRejected:
-		method, dryRun = string(ban.Method), ban.DryRun
-	case ban == nil && !a.Active && a.BanState != mitigate.BanRejected:
-		method, dryRun = string(a.Method), a.DryRun
+	return methodNone, false
+}
+
+const methodNone = "none"
+
+// methodOf is a ban's method as a guest is told it: "none" for no ban, a refused
+// one or one on its alert rung.
+func (s *Server) methodOf(b *mitigate.Ban) (method string, dryRun bool) {
+	if b == nil || b.State == mitigate.BanRejected || b.Method == "" {
+		return methodNone, false
 	}
-	if method == "" {
-		return none, false
-	}
+	dryRun = b.DryRun
 	// A data plane in watch-only counts what its rules match and drops nothing.
-	if method == string(config.MitigateDataplane) && !dryRun {
+	if b.Method == config.MitigateDataplane && !dryRun {
 		if r := s.dp.Load(); r != nil {
 			dryRun = (*r).DataplaneStatus().DryRun
 		}
 	}
-	return method, dryRun
+	return string(b.Method), dryRun
 }
 
 // shareEnded gives the links to an ended attack its final copy: the attack may
@@ -424,8 +531,7 @@ func (s *Server) shareEnded(id string) {
 		return
 	}
 	if a, ok := s.attackByID(id); ok {
-		now := time.Now()
-		s.shares.keep(id, s.sharedView(a, now), now)
+		s.shares.keep(id, s.sharedView(a, time.Now()))
 	}
 }
 
@@ -444,13 +550,19 @@ func shareSubject(sh attackShare) (target, targetType string) {
 type shareInfo struct {
 	ID        string    `json:"id"`
 	AttackID  string    `json:"attack_id"`
-	CreatedBy string    `json:"created_by"`
+	CreatedBy string    `json:"created_by,omitempty"`
 	CreatedAt time.Time `json:"created_at"`
 	ExpiresAt time.Time `json:"expires_at"`
 }
 
-func (sh attackShare) info() shareInfo {
-	return shareInfo{ID: sh.ID, AttackID: sh.AttackID, CreatedBy: sh.CreatedBy, CreatedAt: sh.CreatedAt, ExpiresAt: sh.ExpiresAt}
+// infoFor leaves the creator's name out for a tenant whose link it is not: like
+// the audit log, a tenant is not told the names of the deployment's tokens.
+func (sh attackShare) infoFor(c caller) shareInfo {
+	in := shareInfo{ID: sh.ID, AttackID: sh.AttackID, CreatedAt: sh.CreatedAt, ExpiresAt: sh.ExpiresAt}
+	if c.unscoped() || sh.CreatorTenant == c.tenant {
+		in.CreatedBy = sh.CreatedBy
+	}
+	return in
 }
 
 // handleShareCreate makes a link. The attack's ID travels in the body: it has
@@ -483,11 +595,15 @@ func (s *Server) handleShareCreate(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	sh, token, err := s.shares.add(attackShare{
-		AttackID: a.ID, Scope: a.Scope, Target: a.Target, Group: a.Group, CreatedBy: c.token,
+		AttackID: a.ID, Scope: a.Scope, Target: a.Target, Group: a.Group, CreatedBy: c.token, CreatorTenant: c.tenant,
 		CreatedAt: now, ExpiresAt: now.Add(time.Duration(cfg.API.ShareTTLHours) * time.Hour), Attack: s.sharedView(a, now),
 	}, now)
-	if errors.Is(err, errShareLimit) {
-		writeError(w, http.StatusConflict, fmt.Sprintf("%d links are open already; revoke some first", maxShares))
+	if errors.Is(err, errShareLimit) || errors.Is(err, errShareTenantLimit) {
+		n := maxShares
+		if errors.Is(err, errShareTenantLimit) {
+			n = maxSharesPerTenant
+		}
+		writeError(w, http.StatusConflict, fmt.Sprintf("%d links are open already; revoke some first", n))
 		return
 	}
 	if err != nil {
@@ -509,7 +625,7 @@ func (s *Server) handleShareCreate(w http.ResponseWriter, r *http.Request) {
 		shareInfo
 		Token string `json:"token"`
 		URL   string `json:"url,omitempty"`
-	}{sh.info(), token, cfg.API.SharedURL(token)})
+	}{sh.infoFor(c), token, cfg.API.SharedURL(token)})
 }
 
 // handleShareList lists the live links to the attacks the caller may see.
@@ -521,38 +637,35 @@ func (s *Server) handleShareList(w http.ResponseWriter, r *http.Request) {
 	out := []shareInfo{}
 	for _, sh := range s.shares.list(now) {
 		if visibleAttack(c, cfg, sh.attack()) {
-			out = append(out, sh.info())
+			out = append(out, sh.infoFor(c))
 		}
 	}
 	writeJSON(w, http.StatusOK, map[string]any{"shares": out, "ttl_hours": cfg.API.ShareTTLHours})
 }
 
-// handleShareRevoke closes a link at once.
+// handleShareRevoke closes a link at once. Asking again is safe, and completes
+// a revocation that could not be saved the first time.
 func (s *Server) handleShareRevoke(w http.ResponseWriter, r *http.Request) {
 	c := callerFrom(r)
 	cfg := s.store.Get()
-	now := time.Now().UTC()
-	s.shares.setPath(cfg.API.StateFile, now)
-	id := r.PathValue("id")
-	for _, sh := range s.shares.list(now) {
-		if sh.ID != id || !visibleAttack(c, cfg, sh.attack()) {
-			continue
-		}
-		err := s.shares.revoke(sh.TokenHash)
-		target, kind := shareSubject(sh)
-		result := "revoked"
-		if err != nil {
-			result = "error"
-		}
-		s.writeAudit(auditRow(c, "attack_share_revoke", result, target, kind, "link "+sh.ID+" to "+sh.AttackID, "", false))
-		if err != nil {
-			writeError(w, http.StatusInternalServerError, "the link is closed, but api.state_file could not be rewritten: a restart would open it again")
-			return
-		}
-		writeJSON(w, http.StatusOK, map[string]any{"revoked": sh.ID})
+	s.shares.setPath(cfg.API.StateFile, time.Now())
+	sh, ok := s.shares.byID(r.PathValue("id"))
+	if !ok || !visibleAttack(c, cfg, sh.attack()) {
+		writeError(w, http.StatusNotFound, "no such link")
 		return
 	}
-	writeError(w, http.StatusNotFound, "no such link")
+	err := s.shares.revoke(sh.TokenHash)
+	target, kind := shareSubject(sh)
+	result := "revoked"
+	if err != nil {
+		result = "error"
+	}
+	s.writeAudit(auditRow(c, "attack_share_revoke", result, target, kind, "link "+sh.ID+" to "+sh.AttackID, "", false))
+	if err != nil {
+		writeError(w, http.StatusInternalServerError, "the link is closed, but api.state_file could not be rewritten: a restart could open it again. Revoke it once more when the file is writable")
+		return
+	}
+	writeJSON(w, http.StatusOK, map[string]any{"revoked": sh.ID})
 }
 
 // handleSharedAttack is the one route a share's token opens. The token comes in

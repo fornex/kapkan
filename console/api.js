@@ -453,7 +453,7 @@
     },
     createShare: function (id) {
       return request("/api/v1/shares", { method: "POST", headers: { "Content-Type": "application/json" }, body: JSON.stringify({ attack_id: id }) })
-        .then(function (res) { return res.ok ? res.json().then(function (r) { return { ok: true, token: r.token, url: r.url || "" }; }) : { ok: false }; })
+        .then(function (res) { return res.ok ? res.json().then(function (r) { return { ok: true, token: r.token, url: r.url || "" }; }) : { ok: false, limit: res.status === 409 }; })
         .catch(function () { return { ok: false }; });
     },
     revokeShare: function (id) {

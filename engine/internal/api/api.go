@@ -73,6 +73,11 @@ type Attack struct {
 	// Reason explains why the detection fired (threshold provenance, warm-up,
 	// protocol shares) — attached at AttackStarted.
 	Reason *engine.Reason `json:"reason,omitempty"`
+
+	// endMethod and endDryRun are the mitigation the attack ended with, for the
+	// temporary links (share.go). Method above is the one at detection.
+	endMethod string
+	endDryRun bool
 }
 
 // attackKey identifies an attack in the active table: host attacks by
@@ -298,6 +303,7 @@ func (s *Server) recordEnded(ev engine.Event, ban *mitigate.Ban) (id string) {
 	a.Active = false
 	a.EndedAt = ev.At
 	a.Rates = ev.Rates
+	a.endMethod, a.endDryRun = s.methodOf(ban)
 	if ban != nil {
 		a.BanState = ban.State
 		// The final measured tally, kept on the record because the ban's rules
@@ -660,7 +666,9 @@ func (s *Server) ListenAndServe(ctx context.Context) error {
 	case <-ctx.Done():
 		shutCtx, cancel := context.WithTimeout(context.Background(), 5*time.Second)
 		defer cancel()
-		return srv.Shutdown(shutCtx)
+		err := srv.Shutdown(shutCtx)
+		_ = s.shares.save() // what a background save has not written yet
+		return err
 	case err := <-errc:
 		return err
 	}

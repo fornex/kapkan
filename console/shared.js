@@ -22,13 +22,32 @@
   function load(body, a, made) {
     API.getShares().then(function (r) { if (body.isConnected) draw(body, a, r, made); });
   }
+  /* One open link with its Revoke. The link is named by its attack where the
+     list holds more than one attack's. */
+  function row(s, named, done) {
+    var id = named ? K.atk.parseId(s.attack_id) : null, t = I.datetime(new Date(s.expires_at));
+    return h("li", {}, [
+      h("span", {}, [
+        id ? h("span", { class: id.scope === "group" ? null : "mono", text: id.target }) : null,
+        (id ? " · " : "") + (s.created_by ? I.t("sh.row", { t: t, who: s.created_by }) : I.t("sh.row.noname", { t: t }))
+      ]),
+      h("button", { class: "btn btn--ghost btn--sm", attrs: { type: "button", "aria-label": id ? I.t("sh.revoke") + ": " + id.target : null }, text: I.t("sh.revoke"), onclick: function (e) {
+        var btn = e.currentTarget;
+        btn.disabled = true;
+        API.revokeShare(s.id).then(function (x) {
+          btn.disabled = false;
+          K.toast(I.t(x.ok ? "sh.revoked" : x.unsaved ? "sh.unsaved" : "sh.fail"), x.ok ? "ok" : "err");
+          done(x);
+        });
+      } })
+    ]);
+  }
   /* r is the engine's list (null while it is being read), made the link just
-     created: its token is shown this once and is kept nowhere */
+     created: its token is shown this once and is kept nowhere, so it stays in
+     the panel whatever the list says */
   function draw(body, a, r, made) {
     var kids = [], err = h("p", { class: "share__err", attrs: { role: "alert" } });
-    if (r && !r.ok) kids.push(h("p", { class: "confirm__txt", text: I.t("sh.fail") }));
-    else if (r && !r.ttlHours) kids.push(h("p", { class: "confirm__txt", text: I.t("sh.off") }));
-    else if (made) {
+    if (made) {
       var field = h("input", { class: "input mono share__url", type: "text", attrs: { readonly: "", "aria-label": I.t("sh.title") } });
       field.value = made;
       field.onfocus = function () { field.select(); };
@@ -36,30 +55,26 @@
         h("div", { class: "confirm__actions" }, h("button", { class: "btn btn--primary btn--sm", attrs: { type: "button" }, text: I.t("sh.copy"), onclick: function () {
           w.Views.copyText(made).then(function (ok) { K.toast(I.t(ok ? "sh.copied" : "at.copy.fail"), ok ? "ok" : "err"); });
         } })));
-    } else {
+    } else if (r && !r.ok) kids.push(h("p", { class: "confirm__txt", text: I.t("sh.fail") }));
+    else if (r && !r.ttlHours) kids.push(h("p", { class: "confirm__txt", text: I.t("sh.off") }));
+    else {
       kids.push(h("p", { class: "confirm__txt", text: r ? I.t("sh.text", { d: I.duration(r.ttlHours * 3600) }) : "" }),
         h("div", { class: "confirm__actions" }, h("button", { class: "btn btn--primary btn--sm", attrs: { type: "button" }, disabled: r ? null : "", text: I.t("sh.make"), onclick: function (e) {
-          e.currentTarget.disabled = true;
+          var btn = e.currentTarget;
+          btn.disabled = true; err.textContent = "";
           API.createShare(a.id).then(function (c) {
             if (!body.isConnected) return;
-            if (!c.ok) { err.textContent = I.t("sh.fail"); return; }
-            load(body, a, c.url || w.location.origin + "/#/shared/" + c.token);
+            if (!c.ok) { btn.disabled = false; err.textContent = I.t(c.limit ? "sh.limit" : "sh.fail"); return; }
+            var url = c.url || w.location.origin + "/#/shared/" + c.token;
+            draw(body, a, r, url);
+            load(body, a, url);
           });
         } })));
     }
     var mine = r && r.ok ? r.shares.filter(function (s) { return s.attack_id === a.id; }) : [];
     if (mine.length) {
       kids.push(h("h3", { class: "share__sub", text: I.t("sh.open") }), h("ul", { class: "share__list" }, mine.map(function (s) {
-        return h("li", {}, [
-          h("span", { text: I.t("sh.row", { t: I.datetime(new Date(s.expires_at)), who: s.created_by }) }),
-          h("button", { class: "btn btn--ghost btn--sm", attrs: { type: "button" }, text: I.t("sh.revoke"), onclick: function (e) {
-            e.currentTarget.disabled = true;
-            API.revokeShare(s.id).then(function (x) {
-              K.toast(I.t(x.ok ? "sh.revoked" : x.unsaved ? "sh.unsaved" : "sh.fail"), x.ok ? "ok" : "err");
-              if (body.isConnected) load(body, a, null);
-            });
-          } })
-        ]);
+        return row(s, false, function () { if (body.isConnected) load(body, a, made); });
       })));
     }
     kids.push(err);
@@ -69,13 +84,32 @@
     if (f) f.focus();
   }
 
+  /* Every open link, in Settings: a link outlives its attack's place in the
+     list, and with it the page that has the panel. Nothing when none is open. */
+  function card(ctx) {
+    if (ctx.role !== "operator" || !API.tokenPlace()) return null;
+    ctx.actions.loadShares();
+    var list = ctx.state.shares.list;
+    if (!list.length) return null;
+    return h("div", { class: "card mt-4" }, [
+      h("div", { class: "card__head" }, h("div", { class: "card__title" }, [w.icon("share"), h("span", { text: I.t("sh.card") })])),
+      h("div", { class: "card__body" }, h("ul", { class: "share__list is-card" }, list.map(function (s) {
+        return row(s, true, function () { ctx.actions.loadShares(true); });
+      })))
+    ]);
+  }
+
   /* ===================== the guest's page ===================== */
   function token() {
     var m = /^#\/shared\/([A-Za-z0-9_-]{1,128})\/?$/.exec(w.location.hash);
     return m ? m[1] : "";
   }
   function fetchShared(t) {
-    return fetch("/api/v1/shared/attack", { headers: { Authorization: "Bearer " + t }, credentials: "omit" }).then(function (res) {
+    /* given up after a while, like the console's own reads: a request that
+       hangs would leave the page saying "going on" for good */
+    var cut = new AbortController();
+    setTimeout(function () { cut.abort(); }, 20000);
+    return fetch("/api/v1/shared/attack", { headers: { Authorization: "Bearer " + t }, credentials: "omit", signal: cut.signal }).then(function (res) {
       if (res.status === 401) return { gone: true };
       if (!res.ok) throw new Error("shared attack -> " + res.status);
       return res.json();
@@ -148,5 +182,5 @@
     poll();
   }
 
-  w.Shared = { panel: panel, token: token, open: open };
+  w.Shared = { panel: panel, card: card, token: token, open: open };
 })(window);
