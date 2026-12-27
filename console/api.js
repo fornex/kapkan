@@ -54,11 +54,11 @@
   function drop(name) { try { w[name].removeItem(TOKEN_KEY); } catch (e) {} }
   function getToken() { checkTab(); return stored("sessionStorage") || stored("localStorage") || memToken; }
   function setToken(t, remember) {
-    drop("sessionStorage"); drop("localStorage"); memToken = t;
+    drop("sessionStorage"); drop("localStorage"); memToken = "";
     try {
       if (!remember) w.sessionStorage.setItem(SINCE_KEY, lastSignOut());
       w[remember ? "localStorage" : "sessionStorage"].setItem(TOKEN_KEY, t);
-    } catch (e) {}
+    } catch (e) { memToken = t; }   /* only here: a copy in memory would outlive a sign-out in another tab */
   }
   /* "device", "tab", or "" when the engine asked for no token */
   function tokenPlace() {
