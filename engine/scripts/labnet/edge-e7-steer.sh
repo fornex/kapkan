@@ -21,18 +21,20 @@
 # nothing else ever adds a route to either address. Every timing is read from
 # rtr's own `ip -ts monitor route` against a mark taken just before the
 # action. kapkan's own logs are read as slog records (msg and attributes
-# compared for equality, never a paraphrased pattern); the consumer's lines
-# through a stamper; its birdc and curl calls through PATH shims that record
-# each call and pass it through unchanged. Beside it, the v1.8 guide's withdraw
-# rule runs in watch mode as the negative control: it runs no birdc, it only
-# says what it would have done.
+# compared for equality, never a paraphrased pattern), but for P's one scan
+# of the brain's log for any line that names either address; the consumer's
+# lines through a stamper; its birdc and curl calls through PATH shims that
+# record each call and pass it through unchanged. Beside it, the v1.8 guide's
+# withdraw rule runs in watch mode as the negative control: it runs no birdc,
+# it only says what it would have done.
 #
 # "Byte for byte" is one definition for every arm: over a window, rtr's kernel
 # route is string-identical at both ends and bird's route identical with each
 # path's receive time unchanged (moved only by the realtime clock's own
 # measured step, within 20 ms), the FIB monitor saw no message about the
 # address, no consumer changed bird for it, and neither node changed its
-# verdict to withdraw or drain.
+# verdict to withdraw, nor to drain but for the one drain an arm issues
+# inside its own window (A's watch mode, O).
 #
 # Arms (setup and B always run; ARMS selects the rest, always in this order):
 #
@@ -62,11 +64,13 @@
 #   G. the consumer's own safety fires on the third refusal with kapkan edge
 #      dead or stopped, within 3 x (INTERVAL + 4 s);
 #   F. kapkan edge dead on both nodes for a minute: nginx serves, the consumers
-#      hold, the v1.8 rule withdraws both; a restart and a binary swap move
-#      nothing;
+#      hold, the v1.8 rule withdraws both; a restart, and a TERM restart from
+#      a copy of the same binary at another path, move nothing (no upgrade
+#      between versions is run);
 #   N. bird killed, restarted and reloaded: the consumer re-enables from the
-#      first moment bird answers; `birdc configure` costs one period of a node's
-#      share, and holds the address out while kapkan edge does not answer;
+#      first moment bird answers; `birdc configure` costs up to about one
+#      period of a node's share, and holds the address out while kapkan edge
+#      does not answer;
 #   M. rtr's guard: a gone-wrong node's /24 and 0/0 are filtered, a session
 #      that floods it is disabled by the receive limit and comes back only on
 #      `birdc enable` once the node is fixed;
@@ -81,8 +85,11 @@
 #   P. the brain is a witness: what it shows requested is what /steer says,
 #      it raises common-cause advice when both nodes withdraw one address for
 #      one reason and clears it a minute after the first returns, records each
-#      change as an event (with ClickHouse), and changes no document, no ban
-#      and no route; no BGP socket belongs to kapkan;
+#      change as an event (with ClickHouse); it changes no document, installs
+#      nothing, lists neither address among its bans and names neither in its
+#      log outside the advice (so it announced nothing for them; its own
+#      speaker is not peered with the router here); every BGP socket on a node
+#      is bird's;
 #   H. eleven causes that must not move a route, each inside one byte-for-byte
 #      window with its positive control and its restore: the lever, a flood's
 #      zone-wide challenge, the origin stopped or black-holed, the brain killed
@@ -235,8 +242,14 @@ arm_verdict() {
 # container appends "EPOCH LOAD1 LOAD5 LOAD15" from the host's uptime to
 # /lab/host-load.txt every 10 s (under Docker Desktop /proc/loadavg is the
 # VM's, which does not see the host's other work); "-" when there is no such
-# file (on a Linux host, load1 already is the host's).
-host_load1() { local l; l=$(tail -n 1 /lab/host-load.txt 2>/dev/null | tr -d ',' | awk '{print $2}'); echo "${l:--}"; }
+# file (on a Linux host, load1 already is the host's), or when its newest
+# sample is over 30 s old (a frozen file is no sample).
+host_load1() {
+  local l
+  l=$(tail -n 1 /lab/host-load.txt 2>/dev/null | tr -d ',' |
+    awk -v now="${EPOCHREALTIME%.*}" '$1 ~ /^[0-9]+$/ && now - $1 <= 30 && now - $1 >= -30 {print $2}')
+  echo "${l:--}"
+}
 # num ARM NAME VALUE UNIT VERDICT BOUND — one line of numbers.txt. VERDICT is
 # PASS or FAIL for an asserted number (its check's), REC for a recorded one;
 # the summary turns every number of a failed arm into FAIL. A value is one
@@ -710,22 +723,23 @@ rx() { printf '%s' "${1//./\\.}"; }   # an address as a regex: its dots escaped
 
 # mon_start — the router's FIB monitor, before any bird starts, and its
 # self-test: it must show an add and a delete the rig makes itself, or every
-# "no FIB change" below would pass on a dead witness.
+# "no FIB change" below would pass on a dead witness. The pair is made again
+# on each try, so a monitor slow to subscribe costs a try, not the run.
 mon_start() {
   local t i
   : > "$W/fib.log"
   ip -n rtr -ts monitor route > "$W/fib.log" 2>&1 & MON_PID=$!
   sleep 0.3; t=$EPOCHREALTIME
-  ip -n rtr route add blackhole 192.0.2.99/32; ip -n rtr route del blackhole 192.0.2.99/32
   MON_SELFTEST=0
   for i in $(seq 1 20); do
-    python3 "$W/fibev.py" "$W/fib.log" selftest "$t" && { MON_SELFTEST=1; break; }
+    ip -n rtr route add blackhole 192.0.2.99/32; ip -n rtr route del blackhole 192.0.2.99/32
     sleep 0.1
+    python3 "$W/fibev.py" "$W/fib.log" selftest "$t" && { MON_SELFTEST=1; break; }
   done
   if [ "$MON_SELFTEST" = 1 ]; then
     ok "the router's FIB monitor sees an add and a delete (self-test)"
   else
-    bad "the router's FIB monitor did not show its own add and delete of 192.0.2.99 within 2 s: $(tail -3 "$W/fib.log" | tr '\n' ' ')"
+    bad "the router's FIB monitor did not show its own add and delete of 192.0.2.99 in 20 tries: $(tail -3 "$W/fib.log" | tr '\n' ' ')"
   fi
 }
 # fib_first ADDR EXP T0 — the first monitor message about ADDR at or after
@@ -1840,28 +1854,15 @@ edge_stop() { kill -STOP "${EDGE_PID[$1]}"; }
 edge_cont() { kill -CONT "${EDGE_PID[$1]}"; }
 edge_alive() { alive "${EDGE_PID[$1]:-}"; }
 
-# The node's own status: sfield, hcode, nmetric, installs, certs_seen,
-# wait_healthy, settle, and wait_certs below.
+# The node's own status: sfield, hcode, nmetric, wait_healthy and settle.
 # from edge-e6-anycast.sh (E6.9), unchanged
 sfield()  { ip netns exec "$(ns_of "$1")" curl -s -m2 "http://127.0.0.1:910$1/healthz" 2>/dev/null | jx "d.get('$2','')"; }
 hcode()   { ip netns exec "$(ns_of "$1")" curl -s -o /dev/null -w '%{http_code}' -m2 "http://127.0.0.1:910$1/healthz" 2>/dev/null; }
 nmetric() { ip netns exec "$(ns_of "$1")" curl -s -m2 "http://127.0.0.1:910$1/metrics" 2>/dev/null | grep -F "$2" | awk '{s+=$NF} END {print s+0}'; }
-installs()   { grep -c 'configuration installed' /tmp/edge$1.log; }
-certs_seen() { grep -c 'certificate issued' /tmp/edge$1.log; }
 wait_healthy() { wait_eq "$2" true sfield "$1" healthy; }
 settle() { local i g; for i in $(seq 1 30); do g=$(sfield "$1" generation); sleep 2; [ "$(sfield "$1" generation)" = "$g" ] && [ "$(sfield "$1" converged)" = "true" ] && return 0; done; return 1; }
-# wait_certs N WANT SECONDS — wait for N's `certificate issued` count, failing
-# FAST on an order the CA refused: a failed order is retried an hour later.
-# from edge-e6-anycast.sh (E6.9), unchanged
-wait_certs() {
-  local n=$1 want=$2 i
-  for i in $(seq 1 $(( $3 * 5 ))); do
-    [ "$(certs_seen "$n")" -ge "$want" ] && return 0
-    grep -q 'certificate order failed' "/tmp/edge$n.log" && return 1
-    sleep 0.2
-  done
-  return 1
-}
+# installs N — node N's install count: its `configuration installed` records.
+installs() { nlog_count "$1" 0 inf 'configuration installed'; }
 # hz N EXPR — EXPR (jt) on node N's /healthz (which stamps nothing: read it freely).
 hz() { ip netns exec "edge$1" curl -s -m2 "http://127.0.0.1:910$1/healthz" 2>/dev/null | jt "$2"; }
 
@@ -2970,6 +2971,8 @@ arm_K() {
   pre_fresh 2 || return 0
   local t t_del t_add i snap reason lvl hu hs probe unbound
   bfb_begin K-other "$VIP1"
+  # 1. $VIP2 deleted from edge-2's loopback: out of the router's FIB, 503
+  # withdraw unbound, a flap at level 1.
   t_del=$EPOCHREALTIME
   ip -n edge2 addr del "$VIP2/32" dev lo
   t=$(fib_wait "$VIP2" "gone:$E2" "$t_del" 10)
@@ -2987,6 +2990,7 @@ arm_K() {
   else
     bad "edge-2's log has no record of $VIP2 going from announce to withdraw (unbound)"
   fi
+  # 2. edge-1 alone carries $VIP2.
   if [ "$(fib_nhs "$VIP2")" = "$E1" ]; then ok "the router carries $VIP2 to edge-1 alone"; else bad "the router's nexthops for $VIP2: '$(fib_nhs "$VIP2")', not $E1"; fi
   : > "$W/k-v2.txt"
   for i in $(seq 1 10); do v2get "k$i-$RANDOM" >> "$W/k-v2.txt"; done
@@ -3378,10 +3382,10 @@ r_refused() {
     [ "$(sfield 1 generation)" = "$1" ] && [ "$(sfield 2 generation)" = "$2" ] &&
     [ "$(sfield 1 test_ok)" = false ] && [ "$(sfield 2 test_ok)" = false ]
 }
-# r_h_case CASE — one of the negative control's causes, with edge-2 speaking
-# through ExaBGP, in the negative control's sequence: the window opens
-# before the cause and closes 5 s after the restore's own control; nothing
-# may move, and edge-2's withdraw and drain transitions stay where they were.
+# r_h_case CASE — one of arm H's causes, with edge-2 speaking through
+# ExaBGP, in h_case's order: the window opens before the cause and closes
+# 5 s after the restore's own control; nothing may move, and edge-2's
+# withdraw and drain transitions stay where they were.
 r_h_case() {
   local c=$1 tr0 tr1 t_pc t_o t_end f0 g1 g2 rc o1 o2 r1 r2 v1 v2 v=0 rs=0
   tr0=$(nout 2)
@@ -3562,7 +3566,7 @@ arm_R() {
   edge_start 2
   snooze 15
   bfb_end R-F
-  # 6. Five of the negative control's causes, on the ExaBGP path.
+  # 6. Five of arm H's causes, on the ExaBGP path.
   for c in lever origin_stop brain_kill doc_refused pidfile; do r_h_case "$c"; done
   # 7. The end of the run: ExaBGP and its wrapper stop.
   exa_stop
@@ -4100,10 +4104,11 @@ arm_D() {
     return 1
   fi
   bfb_begin D "$VIP1" "$VIP2"
+  # 1. The master SIGKILLed alone and reaped; /healthz turns 503, timed from
+  # the kill.
   t_kill=$EPOCHREALTIME
   kill -9 "$m"; wait "$m" 2>/dev/null
   if until_true 1 test ! -e "/proc/$m" >/dev/null; then ok "the master is gone and reaped"; else bad "/proc/$m still exists 1 s after SIGKILL"; fi
-  # Step 3 first, as it is timed from the kill: /healthz turns 503.
   while :; do
     hcode_is 2 503 && { t503=$EPOCHREALTIME; break; }
     past "$(tadd "$t_kill" 3)" && break
@@ -4167,10 +4172,11 @@ arm_D() {
 
 # ================================================================ ARM F
 arm_F() {
-  say "ARM F — kapkan edge dead on both nodes for a minute; a restart and a binary swap move nothing"
+  say "ARM F — kapkan edge dead on both nodes for a minute; a restart and a restart from a copy of the binary move nothing"
   local t_kill t_start n k x t v s good bmix="" all=yes tsw
   local -A th=()
   bfb_begin F "$VIP1" "$VIP2"
+  # 1. kapkan edge killed on both nodes.
   t_kill=$EPOCHREALTIME
   edge_kill 1 KILL; edge_kill 2 KILL
   # 2. Each consumer holds once nothing answers on its read address.
@@ -4231,7 +4237,8 @@ arm_F() {
       fi
     done
   done
-  # 6. A binary swap on edge-1.
+  # 6. edge-1 TERMed and started from a copy of the same binary at another
+  # path (the same build: no upgrade between versions is run).
   edge_kill 1 TERM
   install -m 0755 "$KAPKAN" "$W/kapkan-swapped"
   tsw=$EPOCHREALTIME
@@ -4510,9 +4517,12 @@ h_restore() {
       ;;
   esac
 }
-# h_case CASE — one case in the eight-step sequence: nothing of it, the
-# cause's onset and the restore included, falls outside its byte-for-byte
-# window. Returns 1 only when the steady state could not be restored.
+# h_case CASE — one case of arm H, in this order: the steady state, the
+# window opened, the cause, its positive control, the checks inside the
+# window, the v1.8 rule over it, the restore and its own control, the window
+# closed 5 s later, then the transitions count. Nothing of it, the cause's
+# onset and the restore included, falls outside its byte-for-byte window.
+# Returns 1 only when the steady state could not be restored.
 h_case() {
   local c=$1 a0 b0 a1 b1 n x state=""
   info "case $c"
@@ -4803,8 +4813,8 @@ arm_P() {
   if [ -n "$et1" ] && [ "$(etag op edge-1)" = "$et1" ] && [ "$(etag op edge-2)" = "$et2" ]; then ok "both nodes' documents are unchanged"; else bad "a document changed: edge-1 $et1 → $(etag op edge-1), edge-2 $et2 → $(etag op edge-2)"; fi
   if [ "$(installs 1)" = "$i1" ] && [ "$(installs 2)" = "$i2" ] && [ "$i1" -ge 1 ] && [ "$i2" -ge 1 ]; then ok "no configuration installed on either node ($i1/$i2 before and after)"; else bad "installs: edge-1 $i1 → $(installs 1), edge-2 $i2 → $(installs 2)"; fi
   x=$(api op "$B/bans")
-  if [ -n "$x" ] && python3 -c 'import json, sys; json.load(sys.stdin)' <<< "$x" 2>/dev/null && ! grep -qE '198\.51\.100\.[78]([^0-9]|$)' <<< "$x"; then
-    ok "the brain banned neither address"
+  if [ -n "$x" ] && python3 -c 'import json, sys; d = json.load(sys.stdin); sys.exit(0 if isinstance(d, dict) and isinstance(d.get("bans"), list) else 1)' <<< "$x" 2>/dev/null && ! grep -qE '198\.51\.100\.[78]([^0-9]|$)' <<< "$x"; then
+    ok "the brain banned neither address (its ban list names neither)"
   else
     bad "the bans: $x"
   fi
@@ -4883,6 +4893,14 @@ arm_Q() {
     tail -c +$(( ${e0[$n]:-0} + 1 )) "/tmp/edge$n-nginx-error.log" | head -c $(( ${e1[$n]:-0} - ${e0[$n]:-0} )) > "$W/q-$n-errlog.txt"
     al=$(grep -cE '\[(notice|warn|error|crit|alert|emerg)\]' "$W/q-$n-errlog.txt")
     numchk Q "q_errlog_above_info_e$n" "$al" count '=0' "edge-$n: nginx error-log lines above info in 20 idle seconds"
+    # Its positive control: each ok probe leaves one info line in that very
+    # slice, so a slice that missed them (another file, another span) fails.
+    ni=$(grep -cF 'handshake rejected while SSL handshaking' "$W/q-$n-errlog.txt")
+    if [ "$d7" != none ] && [ "$d8" != none ] && f_ge "$ni" "$((d7 + d8))"; then
+      ok "edge-$n: the error log's slice holds $ni 'handshake rejected' info lines for $((d7 + d8)) ok probes (the check above read where the probes write)"
+    else
+      bad "edge-$n: the error log's slice holds ${ni:-no} 'handshake rejected' info line(s) for $d7 + $d8 ok probes: the check above read the wrong file or span"
+    fi
     x=$(grep -F '[info]' "$W/q-$n-errlog.txt" | sed -E 's/^[^[]*\[info\] [0-9]+#[0-9]+: (\*[0-9]+ )?//; s/, client: .*$//' | sort | uniq -c | awk '{c = $1; $1 = ""; sub(/^ /, ""); printf "%s%s:%d", (NR > 1 ? ";" : ""), $0, c}')
     numrec Q "q_errlog_info_lines_e$n" "${x:-none}" text
   done
@@ -4956,10 +4974,13 @@ kill_tree() { [ -n "${1:-}" ] || return 0; pkill -P "$1" 2>/dev/null; kill "$1" 
 # watchdog_start — the whole run's cap. Bash runs a trapped TERM only once the
 # foreground command returns, so the watchdog first TERMs every child of the
 # rig but itself (which ends whatever the rig is blocked in at once), then the
-# rig; the rig's long waits are snoozes, which the TERM cuts short.
+# rig; the rig's long waits are snoozes, which the TERM cuts short. A sleep
+# cut short is kill_watchdog standing it down at the run's end: the watchdog
+# then leaves without a word, so it fires only at its cap.
 watchdog_start() {
   (
-    sleep "$WATCHDOG_S"
+    exec 2>/dev/null
+    sleep "$WATCHDOG_S" || exit 0
     : > "$W/watchdog.fired"
     echo "watchdog: the run exceeded ${WATCHDOG_S}s"
     for p in $(pgrep -P $$); do [ "$p" = "$BASHPID" ] || kill -TERM "$p" 2>/dev/null; done
@@ -5039,12 +5060,15 @@ copy_logs() {
 # membership; a pattern is anchored and never a word of the rig's own
 # command line.
 cleanup() {
-  local rc=$? mode=${1:-exit} n p ns why=""
+  local rc=$? mode=${1:-exit} n p ns why="" fired=0
   if [ "$mode" = exit ]; then
     trap '' INT TERM
+    # The watchdog's mark is read before it is stood down, so the reason
+    # below can only come from a watchdog that fired.
+    [ -e "$W/watchdog.fired" ] && fired=1
     kill_watchdog
     if [ "$SUMMARY_DONE" != 1 ]; then
-      if [ -e "$W/watchdog.fired" ]; then
+      if [ "$fired" = 1 ]; then
         why="the watchdog stopped it at its cap of ${WATCHDOG_S} s"
       elif [ "$rc" = 130 ]; then
         why="it was interrupted (INT or TERM)"

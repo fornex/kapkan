@@ -299,7 +299,8 @@ Two scripts, run in a privileged container on the Docker Desktop linuxkit kernel
   restart and returns after ten ticks with no hold-down; the hold-down
   doubles 10, 20, 40, 60 s; the consumer's own safety fires on the third
   refusal with kapkan edge dead or stopped; kapkan edge dead on both nodes
-  for a minute, restarted and swapped moves nothing; BFD takes a black-holed
+  for a minute, restarted, or restarted from a copy of its binary, moves
+  nothing (no upgrade between versions is run); BFD takes a black-holed
   node out in 233–289 ms and the hold timer in 8118–8792 ms; the router's
   guard filters a bogus /24 and 0/0, and a receive limit disables a session
   that floods it, back only on `birdc enable` once the node is fixed;
@@ -308,7 +309,9 @@ Two scripts, run in a privileged container on the Docker Desktop linuxkit kernel
   a minute of lost reports while it still polls, raises common-cause advice
   when both nodes withdraw one address for one reason and clears it a minute
   after the first returns, records each verdict change as an event (with
-  ClickHouse), and changes no document, no ban, no route; twenty idle seconds
+  ClickHouse), and changes no document, installs nothing, bans neither
+  address and names neither in its log outside the advice (its own BGP
+  speaker is not peered with the router in this rig); twenty idle seconds
   of probes complete no handshake and write no log line above info. The
   **negative control** is the v1.8 rule in watch mode beside it: under the
   lever, a stopped or black-holed origin and a renamed pid file it says
@@ -339,9 +342,12 @@ Two scripts, run in a privileged container on the Docker Desktop linuxkit kernel
   number is recorded with the container's `load1`; where that is a VM's
   (Docker Desktop), a loop outside the container that appends
   `EPOCH LOAD1 LOAD5 LOAD15` from the host's `uptime` to
-  `/tmp/lab/host-load.txt` every 10 s adds the host's. The logs and
-  `numbers.txt` land in `/tmp/lab/logs/`; quote nothing from an arm marked
-  `FAILED`.
+  `/tmp/lab/host-load.txt` every 10 s adds the host's. The loop must open
+  the file for each line (`echo … >> /tmp/lab/host-load.txt` inside it):
+  Docker Desktop does not show the container lines appended through a
+  descriptor kept open, and a sample over 30 s old is recorded as `-`. The
+  logs and `numbers.txt` land in `/tmp/lab/logs/`; quote nothing from an arm
+  marked `FAILED`.
 
 ## Never two rigs at once
 
