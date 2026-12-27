@@ -65,6 +65,10 @@
       "description": "The (dry-run: would-be) announcement: a blackhole route, a 'flowspec: ...' summary of the rules asked of an upstream peer, a 'dataplane: ...' summary of the rules installed in this box's own kernel, or a divert announcement. The prefix says which — \"these rules, in this kernel\" is a different claim from \"these rules, asked of an upstream\"."
     },
     "dry_run": { "type": "boolean" },
+    "attack_url": {
+      "type": "string",
+      "description": "The attack's page in the console. Present on attack_started and attack_ended when api.public_url is configured; opening it needs a console token."
+    },
     "at": { "type": "string", "format": "date-time" },
     "current_version": { "type": "string", "description": "update_available only: the running kapkan version." },
     "latest_version": { "type": "string", "description": "update_available only: the newer release tag." },

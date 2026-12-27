@@ -463,6 +463,9 @@ notify:
 api:
   listen: "127.0.0.1:8080" # default localhost bind needs no auth
   dashboard: true # embedded web UI at / on this listener; false = JSON API only
+  # The address people open the console at (scheme and host, no path). With it
+  # set, attack notifications link to the attack's page.
+  # public_url: "https://kapkan.example.net"
   # AUTH — REQUIRED before exposing beyond localhost. Secrets come from env
   # vars, never the file. Use ONE of:
   #

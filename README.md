@@ -140,6 +140,7 @@ key, is [kapkan.io/docs/configuration](https://kapkan.io/docs/configuration):
 | `api.listen` | REST API + metrics listen address. |
 | `api.token_env` / `api.tokens` | API auth: a single operator token (`token_env`) or a role-based `tokens` list (`viewer`/`operator`/`agent`); secrets come from the named env vars. A `viewer` or `operator` token may carry a `tenant` scope (one a hostgroup or a zone uses); an `agent` token may not, and takes `node` instead — exactly one `edge.nodes[]` or `scrubbing.nodes[]` name, the only node it may then act as. Unbound, an agent token can act as **any** node: it keeps working, named by `-check-config`, the log and the edge inventory, and becomes a config error once any edge node has a placement scope. See [Authentication](#authentication) and [Multi-tenancy](#multi-tenancy). |
 | `api.dashboard` | Serve the embedded operator console on the API listener. Default true; false leaves only the JSON API and metrics. |
+| `api.public_url` | The address people open the console at, scheme and host only (`https://kapkan.example.net`). With it set, start and end notifications link to the attack's page, and the webhook payload carries it as `attack_url`. Opening the link needs a console token. Default unset: no links. |
 | `storage.clickhouse` | Optional history in ClickHouse — attacks, traffic, the audit trail and the edge nodes' windows and events — under one switch and one `ttl_days` (see [Storage](#storage-optional)). Absent = kapkan runs entirely on live data, and the history routes answer `available: false`. |
 | `update_check` | Opt-in check for a newer release (`enabled`, `interval_seconds`, `channel`, `url`, `notify`). **Off by default — kapkan never phones home.** When on it transmits only the HTTP request itself, never node identity, config or attack data. |
 
@@ -913,8 +914,10 @@ different role, tenant or node binding is refused with `401` (logged as `ambiguo
 token`) rather than resolved to either. A read with a viewer token works; a mutation with a
 viewer token returns `403`; an unknown token returns `401`.
 Tokens are read from the environment per request, so rotating a secret or changing the set
-takes effect on reload without a restart. The dashboard prompts for a token and keeps it in
-`sessionStorage`. `/metrics` and the static UI shell stay open (the data behind the UI does
+takes effect on reload without a restart. The console asks for a token and keeps it until the
+tab closes (`sessionStorage`); "Remember on this device" keeps it in `localStorage` until you
+sign out in Settings, which removes it from every tab of that browser. Anyone who can use that
+browser profile then has the token's access, so leave the box unticked on a shared computer. `/metrics` and the static UI shell stay open (the data behind the UI does
 not). POST endpoints also require the JSON content type, which — together with the token
 living in a header — blocks cross-site request forgery.
 

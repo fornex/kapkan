@@ -1372,6 +1372,10 @@ type API struct {
 	// Dashboard serves the embedded web UI on the API listener. Defaults to
 	// true; set false to expose only the JSON API and metrics.
 	Dashboard *bool `yaml:"dashboard"`
+	// PublicURL is the address people open the console at, scheme and host
+	// (https://kapkan.example.net). When set, attack notifications link to the
+	// attack's page. Kapkan cannot derive it: it may listen behind a proxy.
+	PublicURL string `yaml:"public_url"`
 	// TokenEnv names an environment variable holding a bearer token. When
 	// set, every /api/v1 request must carry "Authorization: Bearer <token>".
 	// The token is read from the environment, never from the config file.
@@ -1612,6 +1616,36 @@ func (c *Config) validateEdgeScope() error {
 	return nil
 }
 
+// AttackURL is the console's page for the attack with this id
+// (engine.Event.ID), or "" when no public_url is configured.
+func (a API) AttackURL(id string) string {
+	if a.PublicURL == "" {
+		return ""
+	}
+	return a.PublicURL + "/#/attacks/" + id
+}
+
+// validatePublicURL checks api.public_url and drops a trailing slash. The
+// console is served at the root of its host, so a path would make dead links.
+func (c *Config) validatePublicURL() error {
+	raw := c.API.PublicURL
+	if raw == "" {
+		return nil
+	}
+	u, err := url.Parse(raw)
+	if err != nil || (u.Scheme != "https" && u.Scheme != "http") || u.Hostname() == "" {
+		return fmt.Errorf("api.public_url must be an http(s) address such as https://kapkan.example.net")
+	}
+	if u.User != nil || u.RawQuery != "" || u.ForceQuery || u.Fragment != "" || (u.Path != "" && u.Path != "/") {
+		return fmt.Errorf("api.public_url must be a scheme and a host only, with no user, path, query or fragment")
+	}
+	if !c.API.DashboardEnabled() {
+		return fmt.Errorf("api.public_url links to the console, which api.dashboard: false turns off")
+	}
+	c.API.PublicURL = u.Scheme + "://" + u.Host
+	return nil
+}
+
 // DashboardEnabled reports whether the embedded UI should be served.
 func (a API) DashboardEnabled() bool { return a.Dashboard == nil || *a.Dashboard }
 
@@ -1824,6 +1858,9 @@ func (c *Config) validate() error {
 	}
 	if _, err := netip.ParseAddrPort(normalizeListen(c.API.Listen)); err != nil {
 		return fmt.Errorf("api.listen: invalid address %q: %w", c.API.Listen, err)
+	}
+	if err := c.validatePublicURL(); err != nil {
+		return err
 	}
 	if err := c.validateEdgeScope(); err != nil {
 		return err
