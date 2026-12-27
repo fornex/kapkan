@@ -922,6 +922,8 @@
   /* ---------- boot ---------- */
   function boot() {
     I.init();
+    /* a temporary link to one attack: its own page, none of the console */
+    if (w.Shared.token()) { w.Shared.open(w.Shared.token()); return; }
     API.init();
     followAddress();
     buildShell();
@@ -934,6 +936,7 @@
       var gate = VIEW_GATE[state.view];
       if (gate && state.online && !gate(API.getStatus())) { state.view = "overview"; writeAddress(true); }
       w.addEventListener("popstate", function () {
+        if (w.Shared.token()) { w.location.reload(); return; }
         var had = document.activeElement;
         followAddress(); setMore(false); K.closeConfirm(); renderView();
         document.getElementById("main").scrollTop = 0;

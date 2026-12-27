@@ -575,8 +575,11 @@ func (s *Server) handleSharedAttack(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	v := sh.Attack
-	if a, ok := s.attackByID(sh.AttackID); ok {
+	a, known := s.attackByID(sh.AttackID)
+	if known {
 		v = s.sharedView(a, now)
 	}
-	writeJSONCompressed(w, r, map[string]any{"attack": v, "expires_at": sh.ExpiresAt})
+	// stale: the last copy says the attack was going on, and Kapkan, restarted
+	// since, cannot tell how it went.
+	writeJSONCompressed(w, r, map[string]any{"attack": v, "expires_at": sh.ExpiresAt, "stale": v.Active && !known})
 }

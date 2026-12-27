@@ -151,7 +151,7 @@
       onclick: function (e) { ctx.actions.withdraw(e.currentTarget, a.target, protOf(a, ctx)); } });
   }
   function openLabel(a) { return I.t(isGroup(a) ? "at.open.group" : "ov.at.open", { t: targetOf(a) }); }
-  function targetName(a) { return isGroup(a) ? I.t("at.card.group", { g: a.group }) : targetOf(a); }
+  function targetName(a) { return isGroup(a) && !a.group ? I.t("at.card.sum") : isGroup(a) ? I.t("at.card.group", { g: a.group }) : targetOf(a); }
 
   /* ===================== the list ===================== */
   /* "udp to 443 and 80 · 96% of the traffic": what the sample says the
@@ -448,16 +448,20 @@
     var pills = [A.dirTag(a)];
     if (a.active) pills.push(h("span", { class: "at-pill is-attack" }, [h("span", { class: "at-pill__dot", attrs: { "aria-hidden": "true" } }), I.t("at.p.going") + " ", K.since(startedMs(a))]));
     else pills.push(h("span", { class: "at-pill", text: I.t("at.p.ended", { t: I.time(new Date(endedMs(a))), d: I.duration((endedMs(a) - startedMs(a)) / 1000) }) }));
-    pills.push(h("span", { class: "at-pill is-line", text: group ? I.t("at.card.sum") : I.t("at.card.group", { g: a.group }) }));
+    if (!ctx.guest) pills.push(h("span", { class: "at-pill is-line", text: group ? I.t("at.card.sum") : I.t("at.card.group", { g: a.group }) }));
     var acts = [h("button", { class: "btn at-btn", attrs: { type: "button" }, onclick: function () { copySummary(a, ctx); } },
       [w.icon("copy"), h("span", { text: I.t("at.p.copy") })])];
+    /* a console without sign-in is open to everyone who reaches it: nothing to
+       share there but the address itself */
+    if (ctx.role === "operator" && w.API.tokenPlace()) acts.push(h("button", { class: "btn at-btn", attrs: { type: "button", "aria-haspopup": "dialog" },
+      onclick: function (e) { w.Shared.panel(e.currentTarget, a); } }, [w.icon("share"), h("span", { text: I.t("sh.btn") })]));
     if (ctx.role === "operator" && a.active && A.withdrawable(a, ctx)) acts.push(withdrawBtn(a, ctx, true));
     return h("div", { class: "at-head" }, [
       h("div", { class: "at-head__main" }, [
-        h("h1", { class: "at-head__title", attrs: { tabindex: "-1" } }, phrase(group ? "at.p.title.group" : "at.p.title", { type: type }, targetOf(a), !group)),
+        h("h1", { class: "at-head__title", attrs: { tabindex: "-1" } }, phrase(!group ? "at.p.title" : ctx.guest ? "sh.p.title.group" : "at.p.title.group", { type: type }, targetOf(a), !group)),
         h("div", { class: "at-head__pills" }, pills)
       ]),
-      h("div", { class: "at-head__acts" }, acts)
+      ctx.guest ? null : h("div", { class: "at-head__acts" }, acts)
     ]);
   }
 
@@ -941,6 +945,31 @@
       flows(a, ctx)
     ]);
   }
+
+  /* ===================== the page behind a temporary link ===================== */
+  /* The same blocks for a reader who is told of this attack alone (shared.js):
+     no hostgroup, no ladder, no routes, and the filter is not "this machine's". */
+  function sharedMitigation(a) {
+    var id = "at-mit-title", m = a.method || "none";
+    var kids = [title(id, a.active ? "at.mit.title" : "sh.p.mit.ended", [chip(m)])];
+    if (m === "none") kids.push(note(I.t(a.active ? "at.mit.none" : "sh.p.none")));
+    else if (a.dry_run) kids.push(note(I.t("sh.p.dry")));
+    else if (a.active) kids.push(note(m === "dataplane" || m === "divert" ? I.t("sh.p.filter") : MIT_TEXT[m] ? I.t(MIT_TEXT[m]) : actName(m)));
+    return section(id, "at-mit", kids);
+  }
+  V.sharedAttack = function (root, ctx, a, offline) {
+    K.mount(root, [
+      offline ? h("p", { class: "share-note", attrs: { role: "status" }, text: I.t("sh.p.down") }) : null,
+      a.stale ? h("p", { class: "share-note", text: I.t("sh.p.stale", { t: I.datetime(new Date(a.as_of)) }) }) : null,
+      pageHead(a, ctx),
+      h("div", { class: "ov-row" }, [force(a, ctx), sharedMitigation(a)]),
+      sources(a, ctx),
+      flows(a, ctx),
+      h("p", { class: "share-foot", text: I.t("sh.p.until", { t: I.datetime(new Date(a.expires_at)) }) })
+    ]);
+  };
+  V.sharedTarget = function (a) { return isGroup(a) ? "" : targetOf(a); };
+  V.copyText = copyText;
 
   V.attacks = attacks;
   V.attack = attackPage;

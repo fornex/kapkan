@@ -421,6 +421,21 @@
     POLL_MS: POLL_MS,
     init: function () {},
     tokenPlace: tokenPlace, signOut: signOut,
+    mapSample: mapSample,
+    /* temporary links to one attack (shared.js) */
+    getShares: function () {
+      return getJSON("/api/v1/shares").then(function (r) { return { ok: true, shares: r.shares || [], ttlHours: r.ttl_hours || 0 }; },
+        function () { return { ok: false, shares: [], ttlHours: 0 }; });
+    },
+    createShare: function (id) {
+      return request("/api/v1/shares", { method: "POST", headers: { "Content-Type": "application/json" }, body: JSON.stringify({ attack_id: id }) })
+        .then(function (res) { return res.ok ? res.json().then(function (r) { return { ok: true, token: r.token, url: r.url || "" }; }) : { ok: false }; })
+        .catch(function () { return { ok: false }; });
+    },
+    revokeShare: function (id) {
+      return request("/api/v1/shares/" + encodeURIComponent(id), { method: "DELETE" })
+        .then(function (res) { return { ok: res.ok, unsaved: res.status === 500 }; }, function () { return { ok: false }; });
+    },
     refresh: refresh,
 
     getStatus: function () { return cache.status; },
