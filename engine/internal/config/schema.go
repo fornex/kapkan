@@ -232,9 +232,16 @@ func schemaForType(t reflect.Type, path string) map[string]any {
 		s = map[string]any{"type": "array", "items": schemaForType(t.Elem(), path)}
 	case reflect.Struct:
 		s = schemaForStruct(t, path)
+	case reflect.Map:
+		// The one map of the file shape is keyed by ifIndex; a JSON object's
+		// keys are strings, so the key's type becomes a pattern.
+		optional = true
+		s = map[string]any{
+			"type":                 "object",
+			"propertyNames":        map[string]any{"pattern": "^[1-9][0-9]*$"},
+			"additionalProperties": schemaForType(t.Elem(), path),
+		}
 	default:
-		// Maps appear only on yaml:"-" parsed-derivative fields, which are
-		// skipped before we get here; anything else is opaque.
 		s = map[string]any{}
 	}
 

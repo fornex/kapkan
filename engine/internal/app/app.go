@@ -452,7 +452,7 @@ func attackRow(ev engine.Event, ban *mitigate.Ban) storage.AttackRow {
 		}
 		r.TopSources = strings.Join(keys, ",")
 		asns := make([]string, 0, len(ev.Sample.TopASNs))
-		for _, c := range ev.Sample.TopASNs {
+		for _, c := range ev.Sample.Brief().TopASNs {
 			asns = append(asns, c.Key)
 		}
 		// Pipe-joined, not comma: AS org names routinely contain commas

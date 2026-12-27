@@ -143,7 +143,9 @@
       flows: flows,
       top_sources: s.top_sources || [], top_src_ports: s.top_src_ports || [],
       top_dst_ports: s.top_dst_ports || [], protocols: s.protocols || [],
-      top_asns: s.top_asns || [],
+      top_asns: s.top_asns || [], top_countries: s.top_countries || [],
+      /* absent for a token scoped to a tenant */
+      top_interfaces: s.top_interfaces || [],
       total_packets: s.total_packets || 0
     };
   }

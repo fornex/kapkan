@@ -770,6 +770,34 @@
   function pad(k) { return (k + "            ").slice(0, 12); }
 
   /* ---------- where it comes from ---------- */
+  var SHARE_ROWS = 5, SHARE_MAX = 50; /* the engine keeps no more of a list */
+  function shareText(v) { return v > 0 && v < 0.005 ? "<" + I.pct(0.01) : I.pct(v); }
+  /* One list with its shares of the whole sample: the five largest, then all
+     the engine kept. Nothing when the sample has no such list — no GeoIP
+     database, or a token that is not told about the routers. */
+  function shares(ctx, name, list, total, label) {
+    if (!list || !list.length) return null;
+    var key = "atk:src:" + name, id = "at-src-" + name, open = ctx.state.expanded.has(key);
+    var rows = (open ? list : list.slice(0, SHARE_ROWS)).map(function (x) {
+      var v = (x.packets || 0) / total, fill = h("span", { class: "at-src__fill" });
+      fill.style.width = Math.max(1, Math.min(100, v * 100)).toFixed(1) + "%";
+      return h("li", { class: "at-src__row" }, [
+        h("div", { class: "at-src__line" }, [h("span", {}, label(x)), h("span", { class: "at-src__pct mono", text: shareText(v) })]),
+        h("span", { class: "at-src__bar", attrs: { "aria-hidden": "true" } }, fill)
+      ]);
+    });
+    /* a list cut at the engine's limit says how much it leaves out */
+    var rest = 1 - list.reduce(function (m, x) { return m + (x.packets || 0); }, 0) / total;
+    if (open && list.length >= SHARE_MAX && rest > 0) {
+      rows.push(h("li", { class: "at-src__line at-src__rest" }, [h("span", { text: I.t("at.src.rest") }), h("span", { class: "at-src__pct mono", text: shareText(rest) })]));
+    }
+    return h("div", { class: "at-sec" }, [
+      h("h3", { class: "at-sec__title", id: id, text: I.t("at.src." + name) }),
+      h("ul", { class: "at-src__list", attrs: { "aria-labelledby": id } }, rows),
+      list.length > SHARE_ROWS ? h("button", { class: "btn btn--ghost btn--sm at-more", attrs: { type: "button", "aria-expanded": String(open), "aria-describedby": id },
+        text: open ? I.t("at.less") : I.t("at.all", { n: I.num(list.length) }), onclick: function () { ctx.actions.toggleHost(key); } }) : null
+    ]);
+  }
   function sources(a, ctx) {
     var s = a.sample, out = a.direction === "outgoing", id = "at-src-title";
     var kids = [title(id, out ? "at.src.title.out" : "at.src.title")];
@@ -778,23 +806,25 @@
       return section(id, "at-src", kids);
     }
     var total = s.total_packets || s.top_sources.reduce(function (m, x) { return m + (x.packets || 0); }, 0) || 1;
+    var unknown = function () { return [h("span", { text: I.t("at.src.unknown") })]; };
     kids.push(h("p", { class: "ov-card__sub", text: I.t("at.src.sub") }));
-    kids.push(h("ul", { class: "at-src__list" }, s.top_sources.slice(0, 5).map(function (x) {
-      var share = (x.packets || 0) / total, fill = h("span", { class: "at-src__fill" });
-      fill.style.width = Math.max(1, Math.min(100, share * 100)).toFixed(1) + "%";
-      return h("li", { class: "at-src__row" }, [
-        h("div", { class: "at-src__line mono" }, [h("span", { text: x.key }), h("span", { class: "at-src__pct", text: I.pct(share) })]),
-        h("span", { class: "at-src__bar", attrs: { "aria-hidden": "true" } }, fill)
-      ]);
-    })));
-    if (s.top_asns && s.top_asns.length) {
-      kids.push(h("div", { class: "at-sec" }, [
-        h("h3", { class: "at-sec__title", text: I.t("at.src.asns") }),
-        h("div", { class: "at-asns" }, s.top_asns.slice(0, 5).map(function (x) {
-          return h("span", { class: "at-asn mono" }, [x.key + " ", h("span", { class: "at-asn__pct", text: I.pct((x.packets || 0) / total) })]);
-        }))
-      ]));
-    }
+    kids.push(h("div", { class: "at-src__cols" }, [
+      /* the two short lists share a column, so that an opened one beside them
+         does not push the routers down */
+      h("div", { class: "at-src__col" }, [
+        shares(ctx, "addrs", s.top_sources, total, function (x) { return [h("span", { class: "mono", text: x.key })]; }),
+        shares(ctx, "ifaces", s.top_interfaces, total, function (x) {
+          return [h("span", { class: x.exporter_name ? null : "mono", text: x.exporter_name || x.exporter }), " · " +
+            (x.interface || (x.if_index ? I.t("at.src.iface", { n: x.if_index }) : I.t("at.src.iface0")))];
+        })
+      ]),
+      shares(ctx, "asns", s.top_asns, total, function (x) {
+        if (x.key === "unknown") return unknown();
+        var i = x.key.indexOf(" ");
+        return i < 0 ? [h("span", { class: "mono", text: x.key })] : [h("span", { class: "mono", text: x.key.slice(0, i) }), x.key.slice(i)];
+      }),
+      shares(ctx, "countries", s.top_countries, total, function (x) { return x.key === "unknown" ? unknown() : [h("span", { text: I.country(x.key) })]; })
+    ]));
     return section(id, "at-src", kids);
   }
 
@@ -902,7 +932,8 @@
       alarm,
       pageHead(a, ctx),
       h("div", { class: "ov-row" }, [force(a, ctx), why(a, ctx)]),
-      h("div", { class: "ov-row" }, [steps(a, ctx), mitigation(a, ctx), sources(a, ctx)]),
+      h("div", { class: "ov-row" }, [steps(a, ctx), mitigation(a, ctx)]),
+      sources(a, ctx),
       flows(a, ctx)
     ]);
   }

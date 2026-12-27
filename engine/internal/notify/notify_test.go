@@ -283,6 +283,22 @@ func TestSampleInPayloadAndTelegram(t *testing.T) {
 	}
 }
 
+// TestPayloadKeepsShortAttribution: the API keeps up to 50 networks, countries
+// and interfaces of an attack; a message carries the five largest of each.
+func TestPayloadKeepsShortAttribution(t *testing.T) {
+	ev := sampleEvent()
+	ev.Sample = &engine.AttackSample{
+		TopASNs: make([]engine.Counter, 50), TopCountries: make([]engine.Counter, 50), TopInterfaces: make([]engine.InterfaceCounter, 3),
+	}
+	p := New(storeFrom(t, yamlWith("")), discardLogger()).buildPayload("attack_started", ev, nil)
+	if a, c, i := len(p.Sample.TopASNs), len(p.Sample.TopCountries), len(p.Sample.TopInterfaces); a != 5 || c != 5 || i != 3 {
+		t.Errorf("payload lists = %d ASNs, %d countries, %d interfaces, want 5, 5, 3", a, c, i)
+	}
+	if len(ev.Sample.TopASNs) != 50 {
+		t.Error("the event's own sample was cut")
+	}
+}
+
 // TestTelegramSampleTruncatesSources: at most three sources appear in the
 // one-line Telegram summary even when the sample carries five.
 func TestTelegramSampleTruncatesSources(t *testing.T) {
