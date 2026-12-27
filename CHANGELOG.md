@@ -19,6 +19,11 @@ security-relevant.
 
 ## [Unreleased]
 
+### Fixed
+
+- A Telegram notification could be refused, and so never arrive, when a name in it contained `<` or
+  `&`: an AS name from the GeoIP database, for one. Inserted text is now escaped.
+
 ## [1.11.0] - 2026-12-26
 
 ### Config changes

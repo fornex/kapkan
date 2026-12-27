@@ -3,6 +3,7 @@ package notify
 import (
 	"context"
 	"encoding/json"
+	"fmt"
 	"io"
 	"net/http"
 	"net/http/httptest"
@@ -303,5 +304,77 @@ func TestTelegramSampleTruncatesSources(t *testing.T) {
 		if strings.Contains(text, banned) {
 			t.Errorf("summary must truncate to 3 sources, found %q: %s", banned, text)
 		}
+	}
+}
+
+// markupPayload is an attack whose free text carries the characters HTML
+// reserves. Config refuses such group names today; an AS name is whatever the
+// GeoIP database says.
+func markupPayload(t *testing.T) Payload {
+	t.Helper()
+	ev := sampleEvent()
+	ev.Scope = engine.ScopeHost
+	ev.Group = "web<a>&b"
+	ev.Sample = &engine.AttackSample{
+		TopASNs:   []engine.Counter{{Key: "AS64500 Smith & Sons <EU>", Packets: 1}},
+		Protocols: []engine.Counter{{Key: "udp", Packets: 1}},
+	}
+	ban := &mitigate.Ban{State: mitigate.BanActive, Route: "dataplane: dst 203.0.113.66/32 udp -> discard"}
+	return New(storeFrom(t, yamlWith("")), discardLogger()).buildPayload("attack_started", ev, ban)
+}
+
+// TestTelegramEscapesInsertedText: Telegram parses the message as HTML and
+// refuses all of it over a stray "<" or "&", so only our own tags may survive.
+func TestTelegramEscapesInsertedText(t *testing.T) {
+	p := markupPayload(t)
+	host := formatTelegram(p)
+	p.Scope = "group"
+	group := formatTelegram(p)
+	update := formatTelegram(Payload{
+		Event: "update_available", CurrentVersion: "v1<2", LatestVersion: "v1>2",
+		ReleaseURL: "https://example.test/?a=1&b=2",
+	})
+
+	for _, tc := range []struct{ name, text, want string }{
+		{"own tags", host, "<b>DDoS attack STARTED</b>"},
+		{"AS name", host, "top AS AS64500 Smith &amp; Sons &lt;EU&gt;\n"},
+		{"group of a host", host, "Group: web&lt;a&gt;&amp;b\n"},
+		{"route", host, "udp -&gt; discard)"},
+		{"group target", group, "hostgroup <code>web&lt;a&gt;&amp;b</code> (total traffic)"},
+		{"current version", update, "Current: <code>v1&lt;2</code>"},
+		{"latest version", update, "Latest: <code>v1&gt;2</code>"},
+		{"release URL", update, "https://example.test/?a=1&amp;b=2"},
+	} {
+		if !strings.Contains(tc.text, tc.want) {
+			t.Errorf("%s: telegram text missing %q:\n%s", tc.name, tc.want, tc.text)
+		}
+	}
+}
+
+// TestOtherChannelsKeepInsertedText: the plain-text channels show the same
+// names as they are, and Slack escapes them once, by its own rule.
+func TestOtherChannelsKeepInsertedText(t *testing.T) {
+	p := markupPayload(t)
+	const as, group = "AS64500 Smith & Sons <EU>", "web<a>&b"
+
+	mail := string(emailMessage(config.Email{From: "a@b.test", To: []string{"c@d.test"}}, p))
+	card := fmt.Sprintf("%+v", formatMattermost(config.Mattermost{}, p, "test"))
+	for _, tc := range []struct {
+		name, text string
+		want       []string
+	}{
+		{"email", mail, []string{as, group}},
+		{"mattermost", card, []string{as, group}},
+		{"fastnetmon exec", fastnetmonReport(p, "ban"), []string{as}}, // names no group
+		{"slack", formatSlack(p), []string{"AS64500 Smith &amp; Sons &lt;EU&gt;", "web&lt;a&gt;&amp;b"}},
+	} {
+		for _, want := range tc.want {
+			if !strings.Contains(tc.text, want) {
+				t.Errorf("%s text missing %q:\n%s", tc.name, want, tc.text)
+			}
+		}
+	}
+	if p.Sample.TopASNs[0].Key != as || p.Group != group {
+		t.Errorf("payload text changed: AS %q, group %q", p.Sample.TopASNs[0].Key, p.Group)
 	}
 }
