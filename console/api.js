@@ -9,7 +9,7 @@
    async refresh() (driven by app.js's 3s poll) that re-fetches and re-maps.
 
    Auth: a bearer token is attached to every request; a 401 opens the sign-in
-   (signin.js) and the request is sent again with what it gives. Mutating POSTs
+   (signin.js) and a read is sent again with what it gives. Mutating POSTs
    send application/json. */
 (function (w) {
   "use strict";
@@ -37,14 +37,28 @@
   /* The token lives in this tab (sessionStorage) or, when the operator asked to
      be remembered, on this device (localStorage) — never in both, so there is
      one place to remove it from. Storage may throw in a locked-down profile;
-     the token then lasts as long as the page. */
-  var memToken = "";
+     the token then lasts as long as the page.
+
+     Signing out has to reach a tab's own copy too, also in a tab that has gone
+     to another site and may come back. So each sign-out leaves its time in
+     localStorage, a tab's token keeps the time it was stored under, and a
+     token from before the last sign-out is dropped before it is used. */
+  var memToken = "", SIGNOUT_KEY = "kapkan.signout", SINCE_KEY = "kapkan.token.since";
+  function lastSignOut() { try { return w.localStorage.getItem(SIGNOUT_KEY) || ""; } catch (e) { return ""; } }
+  function checkTab() {
+    try {
+      if (w.sessionStorage.getItem(TOKEN_KEY) && (w.sessionStorage.getItem(SINCE_KEY) || "") !== lastSignOut()) drop("sessionStorage");
+    } catch (e) {}
+  }
   function stored(name) { try { return w[name].getItem(TOKEN_KEY) || ""; } catch (e) { return ""; } }
   function drop(name) { try { w[name].removeItem(TOKEN_KEY); } catch (e) {} }
-  function getToken() { return stored("sessionStorage") || stored("localStorage") || memToken; }
+  function getToken() { checkTab(); return stored("sessionStorage") || stored("localStorage") || memToken; }
   function setToken(t, remember) {
     drop("sessionStorage"); drop("localStorage"); memToken = t;
-    try { w[remember ? "localStorage" : "sessionStorage"].setItem(TOKEN_KEY, t); } catch (e) {}
+    try {
+      if (!remember) w.sessionStorage.setItem(SINCE_KEY, lastSignOut());
+      w[remember ? "localStorage" : "sessionStorage"].setItem(TOKEN_KEY, t);
+    } catch (e) {}
   }
   /* "device", "tab", or "" when the engine asked for no token */
   function tokenPlace() {
@@ -52,14 +66,12 @@
     if (stored("localStorage")) return "device";
     return memToken ? "tab" : "";
   }
-  /* Signing out reaches every tab of this browser: a duplicated tab carries its
-     own copy of the token. The page is loaded anew, so nothing already read
-     with the token stays on screen. */
-  var SIGNOUT_KEY = "kapkan.signout";
+  /* The page is loaded anew, here and in every open tab of the console, so
+     nothing already read with the token stays on screen. */
   function forget() { drop("sessionStorage"); drop("localStorage"); memToken = ""; }
   function signOut() {
     forget();
-    try { w.localStorage.setItem(SIGNOUT_KEY, String(Date.now())); w.localStorage.removeItem(SIGNOUT_KEY); } catch (e) {}
+    try { w.localStorage.setItem(SIGNOUT_KEY, String(Date.now())); } catch (e) {}
     w.location.reload();
   }
   w.addEventListener("storage", function (e) {
@@ -92,6 +104,9 @@
     if (opts.body != null) init.body = opts.body;
     return fetch(path, init).then(function (res) {
       if (res.status !== 401) return res;
+      /* A write is never sent again: whoever signs in next, perhaps hours
+         later, did not press that button. */
+      if (init.method !== "GET") { signIn(); return res; }
       /* another request, or another tab, may have signed in meanwhile */
       if (getToken() !== t) return request(path, opts);
       return signIn().then(function () { return request(path, opts); });

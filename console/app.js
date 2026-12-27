@@ -527,8 +527,8 @@
     var p = w.location.hash.replace(/^#\/?/, "");
     try { p = decodeURIComponent(p); } catch (e) {}
     p = p.replace(/\/+$/, "");
-    if (p.indexOf("attacks/") === 0) return { view: "attack", key: p.slice(8) };
-    if (p.indexOf("hosts/") === 0) return { view: "hosts", key: K.canonIP(p.slice(6)) };
+    if (p.indexOf("attacks/") === 0) return K.atk.parseId(p.slice(8)) ? { view: "attack", key: p.slice(8) } : null;
+    if (p.indexOf("hosts/") === 0) return K.atk.isAddr(p.slice(6)) ? { view: "hosts", key: K.canonIP(p.slice(6)) } : null;
     for (var v in PATH) if (PATH[v] === p) return { view: v, key: null };
     return null;
   }
@@ -933,7 +933,6 @@
       /* an address can name a section this deployment does not have */
       var gate = VIEW_GATE[state.view];
       if (gate && state.online && !gate(API.getStatus())) { state.view = "overview"; writeAddress(true); }
-      render();
       w.addEventListener("popstate", function () {
         var had = document.activeElement;
         followAddress(); setMore(false); K.closeConfirm(); renderView();
@@ -942,6 +941,7 @@
       });
       setInterval(poll, API.POLL_MS);
       setInterval(tick, 1000);
+      render();   /* last: a view that fails to draw does not stop the polling */
     });
   }
 

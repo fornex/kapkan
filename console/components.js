@@ -505,10 +505,13 @@
      attack keeps it when it ends and moves to the recent list, so a page open
      on it stays open. It is also the attack's part of the page's address. */
   function attackKey(a) { return a.id; }
-  /* what an id says by itself, for an attack no longer in the list */
+  /* What an id says by itself, for an attack no longer in the list. An id comes
+     from the address bar, that is from any link: null unless it has exactly the
+     shape the engine gives one, so no other text gets onto the page. */
+  var ID_TARGET = { host: /^[0-9a-f.:]{2,45}$/i, prefix: /^[0-9a-f.:]{2,45}\/\d{1,3}$/i, group: /^[A-Za-z0-9._-]{1,64}$/ };
   function parseId(id) {
-    var m = /^(?:(group|prefix):)?(.+)\/(incoming|outgoing)\/(\d+)$/.exec(id || "");
-    return m ? { scope: m[1] || "host", target: m[2], direction: m[3], startedMs: m[4] * 1000 } : null;
+    var m = /^(?:(group|prefix):)?(.+)\/(incoming|outgoing)\/(\d{1,12})$/.exec(id || ""), scope = m && (m[1] || "host");
+    return m && ID_TARGET[scope].test(m[2]) ? { scope: scope, target: m[2], direction: m[3], startedMs: m[4] * 1000 } : null;
   }
 
   /* a live countdown: app.js's 1s tick rewrites every [data-cd-target] */
@@ -673,7 +676,7 @@
     countdown: countdown, since: since, splitUnit: splitUnit, arrowBtn: arrowBtn,
     atk: {
       ACT: ACT, actName: actName, actTone: actTone, toneOf: actToneClass, chip: methodChip, targetOf: targetOf, mult: attackMult, multText: multText,
-      startedMs: startedMs, protOf: protOf, withdrawable: withdrawable, mitigating: mitigating, nextRung: nextRung, ladderFrom: ladderFrom, key: attackKey, parseId: parseId, dirTag: dirTag
+      startedMs: startedMs, protOf: protOf, withdrawable: withdrawable, mitigating: mitigating, nextRung: nextRung, ladderFrom: ladderFrom, key: attackKey, parseId: parseId, isAddr: function (s) { return ID_TARGET.host.test(s); }, dirTag: dirTag
     }
   };
 })(window);
