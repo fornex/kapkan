@@ -356,6 +356,8 @@
       "at.p.copy": "Copiar resumen",
       "at.p.gone.title": "Este ataque ya no está en la lista",
       "at.p.gone.sub": "Kapkan guarda los últimos 100 ataques terminados desde que arrancó, y este no está entre ellos.",
+      "at.p.gone.title.scoped": "Este ataque no está en la lista",
+      "at.p.gone.sub.scoped": "Terminó y salió de la lista, o este token no puede verlo.",
       "at.p.gone.in": "entrante, empezó el {t}",
       "at.p.gone.out": "saliente, empezó el {t}",
       "at.force.title": "Fuerza del ataque",

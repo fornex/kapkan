@@ -348,6 +348,8 @@
       "at.p.copy": "Zusammenfassung kopieren",
       "at.p.gone.title": "Dieser Angriff ist nicht mehr in der Liste",
       "at.p.gone.sub": "Kapkan behält die letzten 100 beendeten Angriffe seit seinem Start, und dieser ist nicht darunter.",
+      "at.p.gone.title.scoped": "Dieser Angriff ist nicht in der Liste",
+      "at.p.gone.sub.scoped": "Er ist beendet und aus der Liste gefallen, oder dieses Token darf ihn nicht sehen.",
       "at.p.gone.in": "eingehend, begann {t}",
       "at.p.gone.out": "ausgehend, begann {t}",
       "at.force.title": "Stärke des Angriffs",

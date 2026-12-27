@@ -919,11 +919,13 @@
     /* before the first answer from the engine nothing is known of the attack */
     if (!a && !ctx.state.lastPollAt) { K.mount(root, [crumbs(ctx, null)]); return; }
     if (!a) {
-      var was = A.parseId(ctx.state.attackKey);
+      /* a tenant's token is not told of other tenants' attacks, so to it the
+         attack may well be going on */
+      var was = A.parseId(ctx.state.attackKey), all = ctx.status.unscoped;
       K.mount(root, [crumbs(ctx, null), h("section", { class: "ov-card at-calm" }, [
-        h("h1", { class: "at-calm__title", attrs: { tabindex: "-1" }, text: I.t("at.p.gone.title") }),
+        h("h1", { class: "at-calm__title", attrs: { tabindex: "-1" }, text: I.t(all ? "at.p.gone.title" : "at.p.gone.title.scoped") }),
         was ? h("p", {}, [h("span", { class: "mono", text: was.target }), " · " + I.t(was.direction === "outgoing" ? "at.p.gone.out" : "at.p.gone.in", { t: I.datetime(new Date(was.startedMs)) })]) : null,
-        h("p", { class: "ov-card__sub", text: I.t("at.p.gone.sub") }),
+        h("p", { class: "ov-card__sub", text: I.t(all ? "at.p.gone.sub" : "at.p.gone.sub.scoped") }),
         h("div", {}, h("button", { class: "btn btn--ghost btn--sm", attrs: { type: "button" }, text: I.t("ov.at.all"), onclick: function () { ctx.actions.setView("attacks"); } }))
       ])]);
       return;
