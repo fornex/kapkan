@@ -261,20 +261,23 @@ func (k *clearanceKeyring) flushLocked() {
 	k.dirty, k.saveFailed = false, false
 }
 
-// saveLocked writes the state durably: a 0600 temp file beside the path,
-// fsynced, renamed over the path, directory fsynced — so a crash leaves
-// either the old file or the new one, never a torn or empty husk. The temp
-// name is FIXED (<path>.tmp): writes are serialised by the mutex, so a unique
-// name would buy nothing, and a crash mid-write then leaves at most one
-// husk, which the next write truncates and replaces rather than adding a
-// second file of key material beside it.
 func (k *clearanceKeyring) saveLocked() error {
 	raw, err := json.MarshalIndent(clearanceState{Kind: clearanceStateKind, Version: clearanceStateVersion, Masters: k.masters}, "", "  ")
 	if err != nil {
 		return err
 	}
-	dir := filepath.Dir(k.path)
-	tmp := k.path + ".tmp"
+	return writePrivateFile(k.path, append(raw, '\n'))
+}
+
+// writePrivateFile replaces a state file durably: a 0600 temp file beside the
+// path, fsynced, renamed over the path, directory fsynced — so a crash leaves
+// either the old file or the new one, never a torn or empty husk. The temp
+// name is FIXED (<path>.tmp): each caller serialises its writes under its own
+// mutex, so a unique name would buy nothing, and a crash mid-write then leaves
+// at most one husk, which the next write truncates and replaces rather than
+// adding a second private file beside it.
+func writePrivateFile(path string, raw []byte) error {
+	tmp := path + ".tmp"
 	f, err := os.OpenFile(tmp, os.O_WRONLY|os.O_CREATE|os.O_TRUNC, 0o600)
 	if err != nil {
 		return err
@@ -287,7 +290,7 @@ func (k *clearanceKeyring) saveLocked() error {
 	if err := f.Chmod(0o600); err != nil {
 		return cleanup(err)
 	}
-	if _, err := f.Write(append(raw, '\n')); err != nil {
+	if _, err := f.Write(raw); err != nil {
 		return cleanup(err)
 	}
 	if err := f.Sync(); err != nil {
@@ -297,11 +300,11 @@ func (k *clearanceKeyring) saveLocked() error {
 		_ = os.Remove(tmp)
 		return err
 	}
-	if err := os.Rename(tmp, k.path); err != nil {
+	if err := os.Rename(tmp, path); err != nil {
 		_ = os.Remove(tmp)
 		return err
 	}
-	if d, err := os.Open(dir); err == nil {
+	if d, err := os.Open(filepath.Dir(path)); err == nil {
 		_ = d.Sync()
 		_ = d.Close()
 	}

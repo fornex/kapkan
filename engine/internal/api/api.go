@@ -152,6 +152,9 @@ type Server struct {
 	// (node_binding.go).
 	bindingState
 
+	// shares are the temporary read-only links to single attacks (share.go).
+	shares *shareBook
+
 	mu     sync.Mutex
 	active map[string]*Attack // keyed by attackKey
 	recent []Attack           // ring of the most recent ended attacks (newest last)
@@ -159,7 +162,7 @@ type Server struct {
 
 // New creates the API server.
 func New(store *config.Store, eng *engine.Engine, mit *mitigate.Mitigator, log *slog.Logger) *Server {
-	return &Server{
+	s := &Server{
 		store:         store,
 		eng:           eng,
 		mit:           mit,
@@ -173,7 +176,10 @@ func New(store *config.Store, eng *engine.Engine, mit *mitigate.Mitigator, log *
 		edgeClearance: newClearanceKeyring(log),
 		edgeLever:     newChallengeLever(),
 		rulesHold:     rulesHoldMax,
+		shares:        newShareBook(log),
 	}
+	s.shares.setPath(store.Get().API.StateFile, time.Now())
+	return s
 }
 
 // SetQuerier attaches the storage read path used by the traffic-history
@@ -264,6 +270,10 @@ func (s *Server) RecordAttackStarted(ev engine.Event, ban *mitigate.Ban) {
 
 // RecordAttackEnded moves an attack from active to the recent ring.
 func (s *Server) RecordAttackEnded(ev engine.Event, ban *mitigate.Ban) {
+	s.shareEnded(s.recordEnded(ev, ban))
+}
+
+func (s *Server) recordEnded(ev engine.Event, ban *mitigate.Ban) (id string) {
 	key := attackKey(ev)
 	s.mu.Lock()
 	defer s.mu.Unlock()
@@ -301,6 +311,7 @@ func (s *Server) RecordAttackEnded(ev engine.Event, ban *mitigate.Ban) {
 	if len(s.recent) > maxRecentAttacks {
 		s.recent = s.recent[len(s.recent)-maxRecentAttacks:]
 	}
+	return a.ID
 }
 
 // Handler builds the HTTP routes. Exposed for httptest-based testing.
@@ -334,6 +345,13 @@ func (s *Server) Handler() http.Handler {
 	write("POST /api/v1/ban", s.handleBan)
 	write("POST /api/v1/unban", s.handleUnban)
 	write("POST /api/v1/config/reload", s.handleReload)
+	// Temporary read-only links to one attack (share.go). The last route is the
+	// one a link's own token opens, and it takes no API token: it answers to
+	// nobody else, so it goes round requireRole.
+	write("GET /api/v1/shares", s.handleShareList)
+	write("POST /api/v1/shares", s.handleShareCreate)
+	write("DELETE /api/v1/shares/{id}", s.handleShareRevoke)
+	handle("GET /api/v1/shared/attack", http.HandlerFunc(s.handleSharedAttack))
 	// The source-block channel (sources.go): whoever already terminates the
 	// victim's traffic hands Kapkan a source to drop in-kernel. Deliberately
 	// NOT an extension of POST /api/v1/ban — that endpoint takes a VICTIM and
