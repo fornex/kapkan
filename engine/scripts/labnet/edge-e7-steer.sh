@@ -69,8 +69,8 @@
 #      between versions is run);
 #   N. bird killed, restarted and reloaded: the consumer re-enables from the
 #      first moment bird answers; `birdc configure` costs up to about one
-#      period of a node's share, and holds the address out while kapkan edge
-#      does not answer;
+#      period of a node's share (asserted within 2.5 s at INTERVAL=1), and
+#      holds the address out while kapkan edge does not answer;
 #   M. rtr's guard: a gone-wrong node's /24 and 0/0 are filtered, a session
 #      that floods it is disabled by the receive limit and comes back only on
 #      `birdc enable` once the node is fixed;

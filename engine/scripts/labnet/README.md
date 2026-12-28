@@ -345,9 +345,9 @@ Two scripts, run in a privileged container on the Docker Desktop linuxkit kernel
   `/tmp/lab/host-load.txt` every 10 s adds the host's. The loop must open
   the file for each line (`echo … >> /tmp/lab/host-load.txt` inside it):
   Docker Desktop does not show the container lines appended through a
-  descriptor kept open, and a sample over 30 s old is recorded as `-`. The
-  logs and `numbers.txt` land in `/tmp/lab/logs/`; quote nothing from an arm
-  marked `FAILED`.
+  descriptor kept open; a sample over 30 s old, or one it cannot read, is
+  recorded as `-`. The logs and `numbers.txt` land in `/tmp/lab/logs/`;
+  quote nothing from an arm marked `FAILED`.
 
 ## Never two rigs at once
 
