@@ -900,7 +900,10 @@
     if (polling) return Promise.resolve();
     polling = true;
     return API.refresh().then(function () {
-      state.online = true; state.lastPollAt = Date.now(); pushBuf(state.lastPollAt); render();
+      var first = !state.lastPollAt;
+      state.online = true; state.lastPollAt = Date.now(); pushBuf(state.lastPollAt);
+      if (first) followAddress();   /* only now is it known which sections there are */
+      render();
     }, function (e) {
       if (w.console) w.console.warn("poll failed", e);
       state.online = false;
