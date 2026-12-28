@@ -469,7 +469,7 @@ api:
   # An operator can make a temporary read-only link to one attack, for someone
   # without a token. How long such a link lives (default 72, at most 720; 0
   # turns the links off), and where they are kept so a restart does not close
-  # them (absolute path; unset = in memory only).
+  # them (absolute path, read at startup; unset = in memory only).
   # share_ttl_hours: 72
   # state_file: /var/lib/kapkan/shares.json
   # AUTH — REQUIRED before exposing beyond localhost. Secrets come from env

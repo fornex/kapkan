@@ -129,30 +129,32 @@ type shareState struct {
 type shareBook struct {
 	mu     sync.Mutex
 	shares map[string]*attackShare
-	// revoked remembers the links closed by hand until they would have expired:
-	// a state file read later cannot open them again, and asking once more for
-	// a revocation that was not saved completes it.
+	// revoked remembers the links closed by hand until they would have expired,
+	// so that asking once more for a revocation that was not saved completes it.
 	revoked map[string]attackShare
-	// path is api.state_file ("" = memory only); unusable says its content is
-	// not ours and must not be overwritten. dirty: memory holds what the file
-	// does not.
-	path     string
-	unusable bool
-	dirty    bool
-	// left are state files this process wrote and the config no longer names.
-	// Each is emptied: a link revoked since would come back with it.
-	left map[string]bool
+	// path is api.state_file as it was at startup ("" = memory only, also when
+	// the file is not ours to write). It never changes while Kapkan runs: a
+	// link revoked in one file must not come back with another. dirty: memory
+	// holds what the file does not.
+	path  string
+	dirty bool
 
 	saveMu sync.Mutex
 	saving atomic.Bool
 	log    *slog.Logger
 }
 
-func newShareBook(log *slog.Logger) *shareBook {
-	return &shareBook{
-		shares: map[string]*attackShare{}, revoked: map[string]attackShare{}, left: map[string]bool{},
+func newShareBook(path string, now time.Time, log *slog.Logger) *shareBook {
+	b := &shareBook{
+		shares: map[string]*attackShare{}, revoked: map[string]attackShare{},
 		log: log.With("component", "attack-shares"),
 	}
+	if path != "" && b.read(path) {
+		b.path = path
+		b.sweepLocked(now)
+		b.saveSoon()
+	}
+	return b
 }
 
 var (
@@ -165,51 +167,28 @@ func shareHash(token string) string {
 	return hex.EncodeToString(sum[:])
 }
 
-// setPath points the book at api.state_file, reading it once per path and
-// merging its links with the ones in memory (a reload may set the path).
-func (b *shareBook) setPath(path string, now time.Time) {
-	b.mu.Lock()
-	if path == b.path {
-		b.mu.Unlock()
-		return
-	}
-	if b.path != "" && !b.unusable {
-		b.left[b.path] = true
-	}
-	delete(b.left, path)
-	b.path, b.unusable = path, false
-	if path != "" {
-		b.readLocked()
-	}
-	b.sweepLocked(now)
-	b.dirty = true
-	b.mu.Unlock()
-	_ = b.save()
-}
-
-func (b *shareBook) readLocked() {
-	raw, err := os.ReadFile(b.path)
+// read loads the links of a state file, at startup only, and reports whether the
+// file is ours to write.
+func (b *shareBook) read(path string) bool {
+	raw, err := os.ReadFile(path)
 	if errors.Is(err, os.ErrNotExist) || err == nil && len(bytes.TrimSpace(raw)) == 0 {
-		return
+		return true
 	}
 	if err != nil {
-		b.unusable = true
-		b.log.Error("api.state_file unreadable; links to attacks last until the next restart", "path", b.path, "err", err)
-		return
+		b.log.Error("api.state_file unreadable; links to attacks last until the next restart", "path", path, "err", err)
+		return false
 	}
 	var st shareState
 	if json.Unmarshal(raw, &st) != nil || st.Kind != shareStateKind || st.Version != shareStateVersion {
-		b.unusable = true
-		b.log.Error("api.state_file is not a file of attack links; refusing to overwrite it, links last until the next restart", "path", b.path)
-		return
+		b.log.Error("api.state_file is not a file of attack links; refusing to overwrite it, links last until the next restart", "path", path)
+		return false
 	}
 	for i := range st.Shares {
-		sh := st.Shares[i]
-		_, gone := b.revoked[sh.TokenHash]
-		if _, have := b.shares[sh.TokenHash]; sh.valid() && !gone && !have {
+		if sh := st.Shares[i]; sh.valid() {
 			b.shares[sh.TokenHash] = &sh
 		}
 	}
+	return true
 }
 
 // sweepLocked drops what has expired.
@@ -228,42 +207,26 @@ func (b *shareBook) sweepLocked(now time.Time) {
 }
 
 // save writes what memory holds and the file does not. What fails is tried
-// again by the next save. Memory only and a file that is not ours are not
-// errors: in both a restart forgets every link, which is the safe side.
+// again by the next save. Memory only is not an error: a restart then forgets
+// every link, which is the safe side.
 func (b *shareBook) save() error {
 	b.saveMu.Lock()
 	defer b.saveMu.Unlock()
 	b.mu.Lock()
-	path, write, list := b.path, b.dirty && b.path != "" && !b.unusable, b.listLocked()
-	left := make([]string, 0, len(b.left))
-	for p := range b.left {
-		left = append(left, p)
-	}
+	need, list := b.dirty && b.path != "", b.listLocked()
 	b.dirty = false
 	b.mu.Unlock()
-
-	var failed error
-	for _, p := range left {
-		err := emptyShares(p)
-		if err != nil {
-			failed = err
-			b.log.Error("emptying the previous api.state_file failed: putting it back in the config would open its links again", "path", p, "err", err)
-			continue
-		}
+	if !need {
+		return nil
+	}
+	err := writeShares(b.path, list)
+	if err != nil {
+		b.log.Error("saving attack links failed", "path", b.path, "err", err)
 		b.mu.Lock()
-		delete(b.left, p)
+		b.dirty = true
 		b.mu.Unlock()
 	}
-	if write {
-		if err := writeShares(path, list); err != nil {
-			failed = err
-			b.log.Error("saving attack links failed", "path", path, "err", err)
-			b.mu.Lock()
-			b.dirty = true
-			b.mu.Unlock()
-		}
-	}
-	return failed
+	return err
 }
 
 func writeShares(path string, list []attackShare) error {
@@ -274,18 +237,11 @@ func writeShares(path string, list []attackShare) error {
 	return writePrivateFile(path, append(raw, '\n'))
 }
 
-func emptyShares(path string) error {
-	if _, err := os.Stat(path); errors.Is(err, os.ErrNotExist) {
-		return nil
-	}
-	return writeShares(path, []attackShare{})
-}
-
 // saveSoon saves in the background, for the callers that must not wait for a
 // disk: the attack events and the reads.
 func (b *shareBook) saveSoon() {
 	b.mu.Lock()
-	need := len(b.left) > 0 || b.dirty && b.path != "" && !b.unusable
+	need := b.dirty && b.path != ""
 	b.mu.Unlock()
 	if need && !b.saving.Swap(true) {
 		go func() {
@@ -389,8 +345,8 @@ func (b *shareBook) byID(id string) (attackShare, bool) {
 	return attackShare{}, false
 }
 
-// revoke closes the link for good. An error means a state file still holds it:
-// closed now, but a restart could open it again. Revoking once more retries.
+// revoke closes the link for good. An error means the state file still holds
+// it: closed now, but a restart would open it again. Revoking once more retries.
 func (b *shareBook) revoke(hash string) error {
 	b.mu.Lock()
 	if sh := b.shares[hash]; sh != nil {
@@ -571,7 +527,6 @@ func (s *Server) handleShareCreate(w http.ResponseWriter, r *http.Request) {
 	c := callerFrom(r)
 	cfg := s.store.Get()
 	now := time.Now().UTC()
-	s.shares.setPath(cfg.API.StateFile, now)
 	var req struct {
 		AttackID string `json:"attack_id"`
 	}
@@ -633,7 +588,6 @@ func (s *Server) handleShareList(w http.ResponseWriter, r *http.Request) {
 	c := callerFrom(r)
 	cfg := s.store.Get()
 	now := time.Now().UTC()
-	s.shares.setPath(cfg.API.StateFile, now)
 	out := []shareInfo{}
 	for _, sh := range s.shares.list(now) {
 		if visibleAttack(c, cfg, sh.attack()) {
@@ -648,7 +602,6 @@ func (s *Server) handleShareList(w http.ResponseWriter, r *http.Request) {
 func (s *Server) handleShareRevoke(w http.ResponseWriter, r *http.Request) {
 	c := callerFrom(r)
 	cfg := s.store.Get()
-	s.shares.setPath(cfg.API.StateFile, time.Now())
 	sh, ok := s.shares.byID(r.PathValue("id"))
 	if !ok || !visibleAttack(c, cfg, sh.attack()) {
 		writeError(w, http.StatusNotFound, "no such link")
@@ -662,7 +615,7 @@ func (s *Server) handleShareRevoke(w http.ResponseWriter, r *http.Request) {
 	}
 	s.writeAudit(auditRow(c, "attack_share_revoke", result, target, kind, "link "+sh.ID+" to "+sh.AttackID, "", false))
 	if err != nil {
-		writeError(w, http.StatusInternalServerError, "the link is closed, but api.state_file could not be rewritten: a restart could open it again. Revoke it once more when the file is writable")
+		writeError(w, http.StatusInternalServerError, "the link is closed, but api.state_file could not be rewritten: a restart would open it again. Revoke it once more when the file is writable")
 		return
 	}
 	writeJSON(w, http.StatusOK, map[string]any{"revoked": sh.ID})
@@ -673,7 +626,6 @@ func (s *Server) handleShareRevoke(w http.ResponseWriter, r *http.Request) {
 func (s *Server) handleSharedAttack(w http.ResponseWriter, r *http.Request) {
 	cfg := s.store.Get()
 	now := time.Now().UTC()
-	s.shares.setPath(cfg.API.StateFile, now)
 	w.Header().Set("Cache-Control", "no-store")
 	token, ok := strings.CutPrefix(r.Header.Get("Authorization"), "Bearer ")
 	var sh attackShare

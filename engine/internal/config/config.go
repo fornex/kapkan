@@ -1393,7 +1393,8 @@ type API struct {
 	ShareTTLHours int `yaml:"share_ttl_hours"`
 	// StateFile is a writable absolute path where the links are kept (the hash
 	// of each link's token and a copy of its attack), so they survive a restart.
-	// Empty (the default): a restart closes them. Written 0600.
+	// Empty (the default): a restart closes them. Written 0600. Read at startup:
+	// a reload does not move the links.
 	StateFile string `yaml:"state_file"`
 
 	// TokenSpecs is the resolved token set (env names + roles, never secrets),

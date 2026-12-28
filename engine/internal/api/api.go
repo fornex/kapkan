@@ -167,7 +167,7 @@ type Server struct {
 
 // New creates the API server.
 func New(store *config.Store, eng *engine.Engine, mit *mitigate.Mitigator, log *slog.Logger) *Server {
-	s := &Server{
+	return &Server{
 		store:         store,
 		eng:           eng,
 		mit:           mit,
@@ -181,10 +181,8 @@ func New(store *config.Store, eng *engine.Engine, mit *mitigate.Mitigator, log *
 		edgeClearance: newClearanceKeyring(log),
 		edgeLever:     newChallengeLever(),
 		rulesHold:     rulesHoldMax,
-		shares:        newShareBook(log),
+		shares:        newShareBook(store.Get().API.StateFile, time.Now(), log),
 	}
-	s.shares.setPath(store.Get().API.StateFile, time.Now())
-	return s
 }
 
 // SetQuerier attaches the storage read path used by the traffic-history

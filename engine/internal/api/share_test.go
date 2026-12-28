@@ -317,26 +317,24 @@ func TestShareRevokeUnsaved(t *testing.T) {
 	}
 }
 
-// TestShareRevokedAfterMovingTheFile: a link revoked after api.state_file moved
-// does not come back with the old file.
-func TestShareRevokedAfterMovingTheFile(t *testing.T) {
-	a, b := filepath.Join(t.TempDir(), "a.json"), filepath.Join(t.TempDir(), "b.json")
-	extra := "  state_file: \"" + a + "\"\n"
-	for _, to := range []string{b, ""} {
-		s := shareServer(t, extra)
-		ev := shareEvent("203.0.113.10", time.Now())
-		s.RecordAttackStarted(ev, nil)
-		m := makeShare(t, s, "ops-secret", ev.ID())
-		s.shares.setPath(to, time.Now())
-		if _, ok := s.shares.find(m.Token, time.Now()); !ok {
-			t.Fatalf("moving the file to %q closed the link", to)
-		}
-		if err := s.shares.revoke(shareHash(m.Token)); err != nil {
-			t.Fatal(err)
-		}
-		if code, _, _ := openShare(t, shareServer(t, extra), m.Token); code != http.StatusUnauthorized {
-			t.Errorf("moved to %q: the revoked link opens again: %d", to, code)
-		}
+// TestShareFileIsReadAtStartup: a reload that names another file does not move
+// the links, so one revoked since cannot come back with the first file.
+func TestShareFileIsReadAtStartup(t *testing.T) {
+	path, other := filepath.Join(t.TempDir(), "a.json"), filepath.Join(t.TempDir(), "b.json")
+	extra := "  state_file: \"" + path + "\"\n"
+	s := shareServer(t, extra)
+	ev := shareEvent("203.0.113.10", time.Now())
+	s.RecordAttackStarted(ev, nil)
+	m := makeShare(t, s, "ops-secret", ev.ID())
+	s.store.Get().API.StateFile = other // what a reload would leave
+	if rec := reqWith(s.Handler(), http.MethodDelete, "/api/v1/shares/"+m.ID, "", "ops-secret", ""); rec.Code != http.StatusOK {
+		t.Fatalf("revoke = %d", rec.Code)
+	}
+	if _, err := os.Stat(other); !os.IsNotExist(err) {
+		t.Errorf("the links moved to the new file: %v", err)
+	}
+	if code, _, _ := openShare(t, shareServer(t, extra), m.Token); code != http.StatusUnauthorized {
+		t.Errorf("the revoked link opens again: %d", code)
 	}
 }
 
