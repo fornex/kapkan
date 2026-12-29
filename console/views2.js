@@ -241,7 +241,8 @@
       h("div", { class: "cols-2" }, [statusCard, netCard]),
       h("div", { class: "cols-2 mt-4" }, [thrCard, bgpCard]),
       h("div", { class: "mt-4" }, dpCard),
-      h("div", { class: "cols-2 mt-4" }, [reloadCard, lookCard(ctx)])
+      h("div", { class: "cols-2 mt-4" }, [reloadCard, lookCard(ctx)]),
+      w.Shared.card(ctx)
     ]);
   }
 
@@ -251,6 +252,7 @@
   var THEME_KEY = { night: "theme.night", paper: "theme.paper", system: "theme.system" };
   function lookCard(ctx) {
     var pref = w.KapkanTheme ? w.KapkanTheme.pref() : "night";
+    var place = w.API.tokenPlace();
     function seg(labelId, items) {
       return h("div", { class: "seg", attrs: { role: "group", "aria-labelledby": labelId } }, items.map(function (it) {
         return h("button", { class: "seg__btn" + (it.on ? " is-on" : ""), attrs: { type: "button", "aria-pressed": String(it.on), lang: it.lang || null },
@@ -259,8 +261,7 @@
     }
     return h("div", { class: "card" }, [
       h("div", { class: "card__head" }, [
-        h("div", { class: "card__title" }, [w.icon("globe"), h("span", { text: I.t("look.title") })]),
-        h("span", { class: "td-muted", text: I.t("look.sub") })
+        h("div", { class: "card__title" }, [w.icon("globe"), h("span", { text: I.t("look.title") })])
       ]),
       h("div", { class: "card__body look" }, [
         h("div", { class: "look__row" }, [
@@ -274,7 +275,12 @@
           seg("look-theme", ["night", "paper", "system"].map(function (p) {
             return { label: I.t(THEME_KEY[p]), on: p === pref, pick: function () { ctx.actions.setTheme(p); } };
           }))
-        ])
+        ]),
+        place ? h("div", { class: "look__row" }, [
+          h("span", { class: "look__lbl", text: I.t("si.session") }),
+          h("span", { class: "look__val", text: I.t(place === "device" ? "si.on.device" : "si.on.tab") }),
+          h("button", { class: "btn btn--ghost btn--sm", attrs: { type: "button" }, text: I.t("si.out"), onclick: function () { w.API.signOut(); } })
+        ]) : null
       ])
     ]);
   }

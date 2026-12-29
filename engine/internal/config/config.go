@@ -1372,6 +1372,10 @@ type API struct {
 	// Dashboard serves the embedded web UI on the API listener. Defaults to
 	// true; set false to expose only the JSON API and metrics.
 	Dashboard *bool `yaml:"dashboard"`
+	// PublicURL is the address people open the console at, scheme and host
+	// (https://kapkan.example.net). When set, attack notifications link to the
+	// attack's page. Kapkan cannot derive it: it may listen behind a proxy.
+	PublicURL string `yaml:"public_url"`
 	// TokenEnv names an environment variable holding a bearer token. When
 	// set, every /api/v1 request must carry "Authorization: Bearer <token>".
 	// The token is read from the environment, never from the config file.
@@ -1383,6 +1387,15 @@ type API struct {
 	// secret and a role (viewer = read-only, operator = read + ban/unban/
 	// reload). When set it supersedes token_env.
 	Tokens []APIToken `yaml:"tokens"`
+
+	// ShareTTLHours is how long a temporary read-only link to one attack lives
+	// (default 72, at most 720). While it is 0 no link opens and none can be made.
+	ShareTTLHours int `yaml:"share_ttl_hours"`
+	// StateFile is a writable absolute path where the links are kept (the hash
+	// of each link's token and a copy of its attack), so they survive a restart.
+	// Empty (the default): a restart closes them. Written 0600. Read at startup:
+	// a reload does not move the links.
+	StateFile string `yaml:"state_file"`
 
 	// TokenSpecs is the resolved token set (env names + roles, never secrets),
 	// populated by validate(). Empty leaves the API open.
@@ -1612,6 +1625,69 @@ func (c *Config) validateEdgeScope() error {
 	return nil
 }
 
+// AttackURL is the console's page for the attack with this id
+// (engine.Event.ID), or "" when no public_url is configured.
+func (a API) AttackURL(id string) string {
+	if a.PublicURL == "" {
+		return ""
+	}
+	return a.PublicURL + "/#/attacks/" + id
+}
+
+// validatePublicURL checks api.public_url and drops a trailing slash. The
+// console is served at the root of its host, so a path would make dead links.
+func (c *Config) validatePublicURL() error {
+	raw := c.API.PublicURL
+	if raw == "" {
+		return nil
+	}
+	u, err := url.Parse(raw)
+	if err != nil || (u.Scheme != "https" && u.Scheme != "http") || u.Hostname() == "" {
+		return fmt.Errorf("api.public_url must be an http(s) address such as https://kapkan.example.net")
+	}
+	if u.User != nil || u.RawQuery != "" || u.ForceQuery || u.Fragment != "" || (u.Path != "" && u.Path != "/") {
+		return fmt.Errorf("api.public_url must be a scheme and a host only, with no user, path, query or fragment")
+	}
+	if !c.API.DashboardEnabled() {
+		return fmt.Errorf("api.public_url links to the console, which api.dashboard: false turns off")
+	}
+	c.API.PublicURL = u.Scheme + "://" + u.Host
+	return nil
+}
+
+// SharedURL is the console's page for the holder of a temporary link, or ""
+// when api.public_url is unset. The token sits in the fragment, which a browser
+// never sends.
+func (a API) SharedURL(token string) string {
+	if a.PublicURL == "" {
+		return ""
+	}
+	return a.PublicURL + "/#/shared/" + token
+}
+
+func (c *Config) validateShares() error {
+	if h := c.API.ShareTTLHours; h < 0 || h > 720 {
+		return fmt.Errorf("api.share_ttl_hours must be in 0..720 (0 turns the links off), got %d", h)
+	}
+	if c.API.StateFile == "" {
+		return nil
+	}
+	if !filepath.IsAbs(c.API.StateFile) {
+		return fmt.Errorf("api.state_file must be an absolute path, got %q", c.API.StateFile)
+	}
+	// Two writers of two shapes to one file would clobber each other.
+	others := map[string]string{"ban.state_file": c.Ban.StateFile}
+	if c.Edge != nil {
+		others["edge.state_file"], others["edge.zones_file"] = c.Edge.StateFile, c.Edge.ZonesFile
+	}
+	for name, path := range others {
+		if path != "" && filepath.Clean(path) == filepath.Clean(c.API.StateFile) {
+			return fmt.Errorf("api.state_file %q must not be the same file as %s", c.API.StateFile, name)
+		}
+	}
+	return nil
+}
+
 // DashboardEnabled reports whether the embedded UI should be served.
 func (a API) DashboardEnabled() bool { return a.Dashboard == nil || *a.Dashboard }
 
@@ -1650,6 +1726,7 @@ func Parse(raw []byte) (*Config, error) {
 	// keeps the safe value.
 	cfg := &Config{DryRun: true}
 	cfg.BGP.ListenPort = -1
+	cfg.API.ShareTTLHours = 72 // an explicit 0 turns the links off
 	// Graceful Restart is on by default; an absent graceful_restart block keeps
 	// it enabled, while `enabled: false` in the file overrides this. Timers
 	// resolve to their defaults in validateBGP.
@@ -1824,6 +1901,12 @@ func (c *Config) validate() error {
 	}
 	if _, err := netip.ParseAddrPort(normalizeListen(c.API.Listen)); err != nil {
 		return fmt.Errorf("api.listen: invalid address %q: %w", c.API.Listen, err)
+	}
+	if err := c.validatePublicURL(); err != nil {
+		return err
+	}
+	if err := c.validateShares(); err != nil {
+		return err
 	}
 	if err := c.validateEdgeScope(); err != nil {
 		return err

@@ -13,6 +13,15 @@
         "listen": {
           "type": "string"
         },
+        "public_url": {
+          "type": "string"
+        },
+        "share_ttl_hours": {
+          "type": "integer"
+        },
+        "state_file": {
+          "type": "string"
+        },
         "token_env": {
           "pattern": "^[A-Za-z_][A-Za-z0-9_]*$",
           "type": "string"

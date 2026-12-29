@@ -8,8 +8,9 @@
    async, so this layer keeps a CACHE that the synchronous getters read, and an
    async refresh() (driven by app.js's 3s poll) that re-fetches and re-maps.
 
-   Auth: a bearer token (sessionStorage) is attached to every request; a 401
-   prompts for one and retries once. Mutating POSTs send application/json. */
+   Auth: a bearer token is attached to every request; a 401 opens the sign-in
+   (signin.js) and a read is sent again with what it gives. Mutating POSTs
+   send application/json. */
 (function (w) {
   "use strict";
 
@@ -33,28 +34,111 @@
   var rejections = [];
 
   /* ============ auth ============ */
-  function getToken() { try { return sessionStorage.getItem(TOKEN_KEY) || ""; } catch (e) { return ""; } }
-  function setToken(t) { try { sessionStorage.setItem(TOKEN_KEY, t); } catch (e) {} }
+  /* The token lives in this tab (sessionStorage) or, when the operator asked to
+     be remembered, on this device (localStorage) — never in both, so there is
+     one place to remove it from. Storage may throw in a locked-down profile;
+     the token then lasts as long as the page.
 
-  function request(path, opts, retried) {
+     Signing out has to reach a tab's own copy too, also in a tab that has gone
+     to another site and may come back. So each sign-out leaves its time in
+     localStorage, a tab's token keeps the time it was stored under, and a
+     token from before the last sign-out is dropped before it is used. */
+  var memToken = "", SIGNOUT_KEY = "kapkan.signout", SINCE_KEY = "kapkan.token.since";
+  function lastSignOut() { try { return w.localStorage.getItem(SIGNOUT_KEY) || ""; } catch (e) { return ""; } }
+  function checkTab() {
+    try {
+      if (w.sessionStorage.getItem(TOKEN_KEY) && (w.sessionStorage.getItem(SINCE_KEY) || "") !== lastSignOut()) drop("sessionStorage");
+    } catch (e) {}
+  }
+  function stored(name) { try { return w[name].getItem(TOKEN_KEY) || ""; } catch (e) { return ""; } }
+  function drop(name) { try { w[name].removeItem(TOKEN_KEY); } catch (e) {} }
+  function getToken() { checkTab(); return stored("sessionStorage") || stored("localStorage") || memToken; }
+  function setToken(t, remember) {
+    drop("sessionStorage"); drop("localStorage"); memToken = "";
+    try {
+      if (!remember) w.sessionStorage.setItem(SINCE_KEY, lastSignOut());
+      w[remember ? "localStorage" : "sessionStorage"].setItem(TOKEN_KEY, t);
+    } catch (e) { memToken = t; }   /* only here: a copy in memory would outlive a sign-out in another tab */
+  }
+  /* "device", "tab", or "" when the engine asked for no token */
+  function tokenPlace() {
+    if (stored("sessionStorage")) return "tab";
+    if (stored("localStorage")) return "device";
+    return memToken ? "tab" : "";
+  }
+  /* The page is loaded anew, here and in every open tab of the console, so
+     nothing already read with the token stays on screen. */
+  function forget() { drop("sessionStorage"); drop("localStorage"); memToken = ""; }
+  function signOut() {
+    forget();
+    try { w.localStorage.setItem(SIGNOUT_KEY, String(Date.now())); } catch (e) {}
+    w.location.reload();
+  }
+  w.addEventListener("storage", function (e) {
+    /* localStorage was cleared by the tab that signed out. This one may hear of
+       it late, coming back from another site, when a new token is there. */
+    if (e.key === SIGNOUT_KEY && e.newValue) { checkTab(); memToken = ""; w.location.reload(); }
+  });
+
+  /* Try a token before keeping it: "ok", "bad" (the engine does not know it),
+     "role" (a node's token, which reads nothing here) or "down". */
+  function tryToken(t) {
+    /* fetch refuses such a header before sending it: a token typed in another
+       keyboard layout is a wrong token, not a silent engine */
+    if (/[^\x20-\x7e]/.test(t)) return Promise.resolve("bad");
+    return fetch("/api/v1/status", { headers: { Authorization: "Bearer " + t }, credentials: "same-origin", signal: giveUp() }).then(function (res) {
+      return res.ok ? "ok" : res.status === 401 ? "bad" : res.status === 403 ? "role" : "down";
+    }, function () { return "down"; });
+  }
+  /* The reads of one poll fail together; they all wait for the one sign-in. */
+  var signing = null;
+  function signIn() {
+    if (!signing) {
+      signing = w.SignIn.ask(tryToken).then(function (r) { setToken(r.token, r.remember); signing = null; });
+    }
+    return signing;
+  }
+  /* The token the data on this page was read with; null before the first read.
+     Another one, from a sign-in here or in another tab, may see less: the page
+     is loaded anew, so that nothing read before is left on it. Where the
+     browser keeps no storage the token would be lost with the page, and only
+     what the engine will not overwrite is dropped. */
+  var readWith = null, answered = "";   /* answered: the token of the last read the engine took */
+  function switched(t) {
+    if (readWith === null || !t || t === readWith) return false;
+    if (memToken) { readWith = t; rejections = []; return false; }
+    w.location.reload();
+    return true;
+  }
+
+  /* A read that hangs (a laptop that slept, a dropped VPN) would hold up the
+     polling for good: it is given up after this long. */
+  var READ_TIMEOUT_MS = 20000;
+  function giveUp() {
+    var cut = new AbortController();
+    /* never cleared: it covers the body too, and is nothing to a read that is over */
+    setTimeout(function () { cut.abort(); }, READ_TIMEOUT_MS);
+    return cut.signal;
+  }
+
+  function request(path, opts) {
     opts = opts || {};
     var headers = {};
     var k; for (k in (opts.headers || {})) headers[k] = opts.headers[k];
     var t = getToken();
+    if (switched(t)) return new Promise(function () {});   /* the page is on its way out */
     if (t) headers["Authorization"] = "Bearer " + t;
     var init = { method: opts.method || "GET", headers: headers, credentials: "same-origin" };
     if (opts.body != null) init.body = opts.body;
+    if (init.method === "GET") init.signal = giveUp();
     return fetch(path, init).then(function (res) {
-      if (res.status === 401 && !retried) {
-        /* refresh() fires four reads in parallel, so a first load gets four
-           simultaneous 401s. Each w.prompt is synchronous and blocking, so the
-           first 401 handler stores the token before the others run — they see
-           it changed and retry silently instead of prompting again. */
-        if (getToken() !== t) return request(path, opts, true);
-        var entered = w.prompt("Kapkan API token");
-        if (entered) { setToken(entered); return request(path, opts, true); }
-      }
-      return res;
+      if (res.status !== 401) { answered = t; return res; }
+      /* A write is never sent again: whoever signs in next, perhaps hours
+         later, did not press that button. */
+      if (init.method !== "GET") { signIn(); return res; }
+      /* another request, or another tab, may have signed in meanwhile */
+      if (getToken() && getToken() !== t) return request(path, opts);
+      return signIn().then(function () { return request(path, opts); });
     });
   }
   function getJSON(path) {
@@ -266,7 +350,7 @@
   function mapAttack(a, groups, bansRaw) {
     var d = deriveEscalation(a, groups, bansRaw);
     var out = {
-      scope: a.scope, target: a.target, group: a.group, direction: a.direction,
+      id: a.id, scope: a.scope, target: a.target, group: a.group, direction: a.direction,
       /* a carpet attack's CIDR: /attacks names only its network address, so
          the CIDR comes from the attack's carpet ban while the engine has one */
       prefix: a.scope === "prefix" ? carpetCidr(a, bansRaw) : null,
@@ -315,6 +399,7 @@
       var groups = (status.hostgroups || []).map(mapGroup);
       var bansRaw = bansResp.bans || [];
 
+      readWith = answered;
       cache.groups = groups;
       cache.networks = status.networks || [];
       cache.status = {
@@ -365,6 +450,22 @@
   w.API = {
     POLL_MS: POLL_MS,
     init: function () {},
+    tokenPlace: tokenPlace, signOut: signOut,
+    mapSample: mapSample,
+    /* temporary links to one attack (shared.js) */
+    getShares: function () {
+      return getJSON("/api/v1/shares").then(function (r) { return { ok: true, shares: r.shares || [], ttlHours: r.ttl_hours || 0 }; },
+        function () { return { ok: false, shares: [], ttlHours: 0 }; });
+    },
+    createShare: function (id) {
+      return request("/api/v1/shares", { method: "POST", headers: { "Content-Type": "application/json" }, body: JSON.stringify({ attack_id: id }) })
+        .then(function (res) { return res.ok ? res.json().then(function (r) { return { ok: true, token: r.token, url: r.url || "" }; }) : { ok: false, limit: res.status === 409 }; })
+        .catch(function () { return { ok: false }; });
+    },
+    revokeShare: function (id) {
+      return request("/api/v1/shares/" + encodeURIComponent(id), { method: "DELETE" })
+        .then(function (res) { return { ok: res.ok, unsaved: res.status === 500 }; }, function () { return { ok: false }; });
+    },
     refresh: refresh,
 
     getStatus: function () { return cache.status; },

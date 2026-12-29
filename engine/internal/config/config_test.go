@@ -1579,3 +1579,61 @@ func TestExporterNames(t *testing.T) {
 		}
 	}
 }
+
+func TestPublicURL(t *testing.T) {
+	with := func(u, extra string) string {
+		return strings.Replace(validYAML, "\napi:\n", "\napi:\n  public_url: \""+u+"\"\n"+extra, 1)
+	}
+	for in, want := range map[string]string{
+		"https://kapkan.example.net":  "https://kapkan.example.net/#/attacks/x",
+		"https://kapkan.example.net/": "https://kapkan.example.net/#/attacks/x",
+		"http://[2001:db8::1]:8080":   "http://[2001:db8::1]:8080/#/attacks/x",
+		"":                            "",
+	} {
+		c, err := Parse([]byte(with(in, "")))
+		if err != nil {
+			t.Errorf("public_url %q: %v", in, err)
+			continue
+		}
+		if got := c.API.AttackURL("x"); got != want {
+			t.Errorf("public_url %q: AttackURL = %q, want %q", in, got, want)
+		}
+	}
+	for _, in := range []string{
+		"kapkan.example.net", "ftp://kapkan.example.net", "https://", "https://:8080", "javascript:alert(1)",
+		"https://u:p@kapkan.example.net", "https://kapkan.example.net/console", "https://kapkan.example.net/?a=1", "https://kapkan.example.net/#x",
+	} {
+		_, err := Parse([]byte(with(in, "")))
+		if err == nil || !strings.Contains(err.Error(), "api.public_url") {
+			t.Errorf("public_url %q: error = %v, want one naming api.public_url", in, err)
+		}
+		if err != nil && strings.Contains(err.Error(), "u:p") {
+			t.Errorf("the error repeats the credentials: %v", err)
+		}
+	}
+	if _, err := Parse([]byte(with("https://kapkan.example.net", "  dashboard: false\n"))); err == nil {
+		t.Error("public_url with the dashboard off was accepted")
+	}
+}
+
+func TestShareSettings(t *testing.T) {
+	with := func(extra string) string { return strings.Replace(validYAML, "\napi:\n", "\napi:\n"+extra, 1) }
+	for extra, want := range map[string]int{"": 72, "  share_ttl_hours: 0\n": 0, "  share_ttl_hours: 720\n": 720} {
+		c, err := Parse([]byte(with(extra)))
+		if err != nil {
+			t.Fatalf("%q: %v", extra, err)
+		}
+		if c.API.ShareTTLHours != want {
+			t.Errorf("%q: ShareTTLHours = %d, want %d", extra, c.API.ShareTTLHours, want)
+		}
+	}
+	for _, extra := range []string{"  share_ttl_hours: -1\n", "  share_ttl_hours: 721\n", "  state_file: shares.json\n"} {
+		if _, err := Parse([]byte(with(extra))); err == nil || !strings.Contains(err.Error(), "api.s") {
+			t.Errorf("%q: error = %v, want one naming the setting", extra, err)
+		}
+	}
+	both := strings.Replace(with("  state_file: /var/lib/kapkan/x.json\n"), "\nban:\n", "\nban:\n  state_file: /var/lib/kapkan/./x.json\n", 1)
+	if _, err := Parse([]byte(both)); err == nil || !strings.Contains(err.Error(), "ban.state_file") {
+		t.Errorf("one file for bans and links: error = %v", err)
+	}
+}

@@ -35,6 +35,9 @@ const maxRecentAttacks = 100
 // Attack is the API view of one detected attack (active or historical).
 // Group-scoped attacks (a hostgroup's total traffic) carry no target.
 type Attack struct {
+	// ID identifies the attack across polls, from its start to the recent list
+	// (engine.Event.ID): the console's page for it is /#/attacks/<id>.
+	ID     string       `json:"id"`
 	Scope  engine.Scope `json:"scope"`
 	Target netip.Addr   `json:"target"`
 	Group  string       `json:"group,omitempty"`
@@ -70,6 +73,11 @@ type Attack struct {
 	// Reason explains why the detection fired (threshold provenance, warm-up,
 	// protocol shares) — attached at AttackStarted.
 	Reason *engine.Reason `json:"reason,omitempty"`
+
+	// endMethod and endDryRun are the mitigation the attack ended with, for the
+	// temporary links (share.go). Method above is the one at detection.
+	endMethod string
+	endDryRun bool
 }
 
 // attackKey identifies an attack in the active table: host attacks by
@@ -149,6 +157,9 @@ type Server struct {
 	// (node_binding.go).
 	bindingState
 
+	// shares are the temporary read-only links to single attacks (share.go).
+	shares *shareBook
+
 	mu     sync.Mutex
 	active map[string]*Attack // keyed by attackKey
 	recent []Attack           // ring of the most recent ended attacks (newest last)
@@ -170,6 +181,7 @@ func New(store *config.Store, eng *engine.Engine, mit *mitigate.Mitigator, log *
 		edgeClearance: newClearanceKeyring(log),
 		edgeLever:     newChallengeLever(),
 		rulesHold:     rulesHoldMax,
+		shares:        newShareBook(store.Get().API.StateFile, time.Now(), log),
 	}
 }
 
@@ -230,6 +242,7 @@ func auditRow(c caller, action, result, target, targetType, reason, banState str
 // endpoint. ban may be nil.
 func (s *Server) RecordAttackStarted(ev engine.Event, ban *mitigate.Ban) {
 	a := &Attack{
+		ID:             ev.ID(),
 		Scope:          ev.Scope,
 		Target:         ev.Target,
 		Group:          ev.Group,
@@ -260,6 +273,10 @@ func (s *Server) RecordAttackStarted(ev engine.Event, ban *mitigate.Ban) {
 
 // RecordAttackEnded moves an attack from active to the recent ring.
 func (s *Server) RecordAttackEnded(ev engine.Event, ban *mitigate.Ban) {
+	s.shareEnded(s.recordEnded(ev, ban))
+}
+
+func (s *Server) recordEnded(ev engine.Event, ban *mitigate.Ban) (id string) {
 	key := attackKey(ev)
 	s.mu.Lock()
 	defer s.mu.Unlock()
@@ -269,6 +286,7 @@ func (s *Server) RecordAttackEnded(ev engine.Event, ban *mitigate.Ban) {
 		// (e.g. after an API restart). Populate every field from the event
 		// so the recent ring is not left with zero rate/threshold/dry-run.
 		a = &Attack{
+			ID:        ev.ID(),
 			Scope:     ev.Scope,
 			Target:    ev.Target,
 			Group:     ev.Group,
@@ -283,6 +301,7 @@ func (s *Server) RecordAttackEnded(ev engine.Event, ban *mitigate.Ban) {
 	a.Active = false
 	a.EndedAt = ev.At
 	a.Rates = ev.Rates
+	a.endMethod, a.endDryRun = s.methodOf(ban)
 	if ban != nil {
 		a.BanState = ban.State
 		// The final measured tally, kept on the record because the ban's rules
@@ -296,6 +315,7 @@ func (s *Server) RecordAttackEnded(ev engine.Event, ban *mitigate.Ban) {
 	if len(s.recent) > maxRecentAttacks {
 		s.recent = s.recent[len(s.recent)-maxRecentAttacks:]
 	}
+	return a.ID
 }
 
 // Handler builds the HTTP routes. Exposed for httptest-based testing.
@@ -329,6 +349,13 @@ func (s *Server) Handler() http.Handler {
 	write("POST /api/v1/ban", s.handleBan)
 	write("POST /api/v1/unban", s.handleUnban)
 	write("POST /api/v1/config/reload", s.handleReload)
+	// Temporary read-only links to one attack (share.go). The last route is the
+	// one a link's own token opens, and it takes no API token: it answers to
+	// nobody else, so it goes round requireRole.
+	write("GET /api/v1/shares", s.handleShareList)
+	write("POST /api/v1/shares", s.handleShareCreate)
+	write("DELETE /api/v1/shares/{id}", s.handleShareRevoke)
+	handle("GET /api/v1/shared/attack", http.HandlerFunc(s.handleSharedAttack))
 	// The source-block channel (sources.go): whoever already terminates the
 	// victim's traffic hands Kapkan a source to drop in-kernel. Deliberately
 	// NOT an extension of POST /api/v1/ban — that endpoint takes a VICTIM and
@@ -637,7 +664,9 @@ func (s *Server) ListenAndServe(ctx context.Context) error {
 	case <-ctx.Done():
 		shutCtx, cancel := context.WithTimeout(context.Background(), 5*time.Second)
 		defer cancel()
-		return srv.Shutdown(shutCtx)
+		err := srv.Shutdown(shutCtx)
+		_ = s.shares.save() // what a background save has not written yet
+		return err
 	case err := <-errc:
 		return err
 	}

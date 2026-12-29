@@ -151,7 +151,7 @@
       onclick: function (e) { ctx.actions.withdraw(e.currentTarget, a.target, protOf(a, ctx)); } });
   }
   function openLabel(a) { return I.t(isGroup(a) ? "at.open.group" : "ov.at.open", { t: targetOf(a) }); }
-  function targetName(a) { return isGroup(a) ? I.t("at.card.group", { g: a.group }) : targetOf(a); }
+  function targetName(a) { return isGroup(a) && !a.group ? I.t("at.card.sum") : isGroup(a) ? I.t("at.card.group", { g: a.group }) : targetOf(a); }
 
   /* ===================== the list ===================== */
   /* "udp to 443 and 80 · 96% of the traffic": what the sample says the
@@ -446,18 +446,24 @@
   function pageHead(a, ctx) {
     var group = isGroup(a), type = I.label("attackType", a.classification.type);
     var pills = [A.dirTag(a)];
-    if (a.active) pills.push(h("span", { class: "at-pill is-attack" }, [h("span", { class: "at-pill__dot", attrs: { "aria-hidden": "true" } }), I.t("at.p.going") + " ", K.since(startedMs(a))]));
+    /* stale: a temporary link's last copy, which cannot say what holds now */
+    if (a.stale) { /* the note above the title says when this was */ }
+    else if (a.active) pills.push(h("span", { class: "at-pill is-attack" }, [h("span", { class: "at-pill__dot", attrs: { "aria-hidden": "true" } }), I.t("at.p.going") + " ", K.since(startedMs(a))]));
     else pills.push(h("span", { class: "at-pill", text: I.t("at.p.ended", { t: I.time(new Date(endedMs(a))), d: I.duration((endedMs(a) - startedMs(a)) / 1000) }) }));
-    pills.push(h("span", { class: "at-pill is-line", text: group ? I.t("at.card.sum") : I.t("at.card.group", { g: a.group }) }));
+    if (!ctx.guest) pills.push(h("span", { class: "at-pill is-line", text: group ? I.t("at.card.sum") : I.t("at.card.group", { g: a.group }) }));
     var acts = [h("button", { class: "btn at-btn", attrs: { type: "button" }, onclick: function () { copySummary(a, ctx); } },
       [w.icon("copy"), h("span", { text: I.t("at.p.copy") })])];
+    /* a console without sign-in is open to everyone who reaches it: nothing to
+       share there but the address itself */
+    if (ctx.role === "operator" && w.API.tokenPlace()) acts.push(h("button", { class: "btn at-btn", attrs: { type: "button", "aria-haspopup": "dialog" },
+      onclick: function (e) { w.Shared.panel(e.currentTarget, a); } }, [w.icon("share"), h("span", { text: I.t("sh.btn") })]));
     if (ctx.role === "operator" && a.active && A.withdrawable(a, ctx)) acts.push(withdrawBtn(a, ctx, true));
     return h("div", { class: "at-head" }, [
       h("div", { class: "at-head__main" }, [
-        h("h1", { class: "at-head__title", attrs: { tabindex: "-1" } }, phrase(group ? "at.p.title.group" : "at.p.title", { type: type }, targetOf(a), !group)),
+        h("h1", { class: "at-head__title", attrs: { tabindex: "-1" } }, phrase(!group ? "at.p.title" : ctx.guest ? "sh.p.title.group" : "at.p.title.group", { type: type }, targetOf(a), !group)),
         h("div", { class: "at-head__pills" }, pills)
       ]),
-      h("div", { class: "at-head__acts" }, acts)
+      ctx.guest ? null : h("div", { class: "at-head__acts" }, acts)
     ]);
   }
 
@@ -501,7 +507,7 @@
     pts.forEach(function (p) { if (p.t >= t0 && p.t <= t1 && (!peak || p.v > peak.v)) peak = p; });
     var nums = [];
     if (a.active) {
-      nums.push(bigNum(fmt(nowIn(a, unit)), I.t("at.p.now")));
+      nums.push(bigNum(fmt(nowIn(a, unit)), a.stale ? I.time(new Date(a.as_of)) : I.t("at.p.now")));
       nums.push(unit === "mbps" ? bigNum(I.pps(r.pps || 0), I.t("at.p.packets")) : bigNum(I.mbps(r.mbps || 0), I.t("at.p.bw")));
       var m = mult(a);
       if (m != null) nums.push(bigNum(multText(m) + "×", I.t(m < 1 ? "at.card.ofthr" : "ac.overthreshold"), m >= 1));
@@ -513,8 +519,8 @@
     if (peak) nums.push(bigNum(fmt(peak.v), I.t("at.p.peak", { t: I.time(new Date(peak.t)) })));
 
     var kids = [title("at-force-title", "at.force.title", [seg]), h("div", { class: "at-nums" }, nums)];
-    if (pts.length < 2) kids.push(note(I.t(a.active ? "at.chart.wait" : "at.chart.none")));
-    else kids = kids.concat(bigChart(a, ctx, pts, unit, fmt, t0, t1));
+    if (pts.length < 2 && !a.stale) kids.push(note(I.t(a.active ? "at.chart.wait" : "at.chart.none")));
+    else if (!a.stale) kids = kids.concat(bigChart(a, ctx, pts, unit, fmt, t0, t1));
     return section("at-force-title", "at-force", kids);
   }
 
@@ -916,10 +922,16 @@
   /* ===================== the page ===================== */
   function attackPage(root, ctx) {
     var a = findAttack(ctx, ctx.state.attackKey);
+    /* before the first answer from the engine nothing is known of the attack */
+    if (!a && !ctx.state.lastPollAt) { K.mount(root, [crumbs(ctx, null)]); return; }
     if (!a) {
+      /* a tenant's token is not told of other tenants' attacks, so to it the
+         attack may well be going on */
+      var was = A.parseId(ctx.state.attackKey), all = ctx.status.unscoped;
       K.mount(root, [crumbs(ctx, null), h("section", { class: "ov-card at-calm" }, [
-        h("h1", { class: "at-calm__title", attrs: { tabindex: "-1" }, text: I.t("at.p.gone.title") }),
-        h("p", { class: "ov-card__sub", text: I.t("at.p.gone.sub") }),
+        h("h1", { class: "at-calm__title", attrs: { tabindex: "-1" }, text: I.t(all ? "at.p.gone.title" : "at.p.gone.title.scoped") }),
+        was ? h("p", {}, [h("span", { class: "mono", text: was.target }), " · " + I.t(was.direction === "outgoing" ? "at.p.gone.out" : "at.p.gone.in", { t: I.datetime(new Date(was.startedMs)) })]) : null,
+        h("p", { class: "ov-card__sub", text: I.t(all ? "at.p.gone.sub" : "at.p.gone.sub.scoped") }),
         h("div", {}, h("button", { class: "btn btn--ghost btn--sm", attrs: { type: "button" }, text: I.t("ov.at.all"), onclick: function () { ctx.actions.setView("attacks"); } }))
       ])]);
       return;
@@ -937,6 +949,31 @@
       flows(a, ctx)
     ]);
   }
+
+  /* ===================== the page behind a temporary link ===================== */
+  /* The same blocks for a reader who is told of this attack alone (shared.js):
+     no hostgroup, no ladder, no routes, and the filter is not "this machine's". */
+  function sharedMitigation(a) {
+    var id = "at-mit-title", m = a.method || "none";
+    var kids = [title(id, a.stale ? "nav.bans" : a.active ? "at.mit.title" : "sh.p.mit.ended", [chip(m)])];
+    if (m === "none") kids.push(note(I.t(a.active ? "at.mit.none" : "sh.p.none")));
+    else if (a.dry_run) kids.push(note(I.t("sh.p.dry")));
+    else if (a.active) kids.push(note(m === "dataplane" || m === "divert" ? I.t("sh.p.filter") : MIT_TEXT[m] ? I.t(MIT_TEXT[m]) : actName(m)));
+    return section(id, "at-mit", kids);
+  }
+  V.sharedAttack = function (root, ctx, a, offline) {
+    K.mount(root, [
+      offline ? h("p", { class: "share-note", attrs: { role: "status" }, text: I.t("sh.p.down") }) : null,
+      a.stale ? h("p", { class: "share-note", text: I.t("sh.p.stale", { t: I.datetime(new Date(a.as_of)) }) }) : null,
+      pageHead(a, ctx),
+      h("div", { class: "ov-row" }, [force(a, ctx), sharedMitigation(a)]),
+      sources(a, ctx),
+      flows(a, ctx),
+      h("p", { class: "share-foot", text: I.t("sh.p.until", { t: I.datetime(new Date(a.expires_at)) }) })
+    ]);
+  };
+  V.sharedTarget = function (a) { return isGroup(a) ? "" : targetOf(a); };
+  V.copyText = copyText;
 
   V.attacks = attacks;
   V.attack = attackPage;

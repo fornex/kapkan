@@ -96,6 +96,10 @@ type Payload struct {
 	// Classification is the inferred attack vector (attack_started only).
 	Classification *engine.Classification `json:"classification,omitempty"`
 
+	// AttackURL is the attack's page in the console; empty without
+	// api.public_url.
+	AttackURL string `json:"attack_url,omitempty"`
+
 	// Update-availability fields (event "update_available" only).
 	CurrentVersion string `json:"current_version,omitempty"`
 	LatestVersion  string `json:"latest_version,omitempty"`
@@ -145,6 +149,7 @@ func (n *Notifier) buildPayload(event string, ev engine.Event, ban *mitigate.Ban
 		At:             ev.At,
 		Sample:         ev.Sample.Brief(),
 		Classification: ev.Classification,
+		AttackURL:      n.store.Get().API.AttackURL(ev.ID()),
 	}
 	if ev.Target.IsValid() {
 		p.Target = ev.Target.String()
@@ -344,6 +349,10 @@ func formatTelegram(p Payload) string {
 		if p.Route != "" {
 			msg += fmt.Sprintf(" (%s)", html.EscapeString(p.Route))
 		}
+		msg += "\n"
+	}
+	if p.AttackURL != "" {
+		msg += html.EscapeString(p.AttackURL)
 	}
 	return msg
 }

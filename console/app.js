@@ -73,6 +73,8 @@
     /* the attack page: which attack (K.atk.key), and the unit of its chart —
        null is the attack's own metric, until the operator picks another */
     attackKey: null,
+    /* the host the page's address names: the row last opened in Hosts */
+    hostKey: null,
     atkMetric: null,
     expanded: new Set(),
     buf: { attacks: [], bans: [], hosts: [], inAttack: [], hostT: {}, hostPps: {}, hostMbps: {},
@@ -88,6 +90,8 @@
     /* scrubbing nodes — fetched on demand with a freshness guard, NOT in the
        3s poll: liveness moves at stale_after (15s) pace and the endpoint walks
        the ban table, so refreshing it with the firehose buys nothing */
+    /* the open temporary links, for Settings: same on-demand shape as nodes */
+    shares: { loading: false, fetchedAt: 0, list: [] },
     nodes: { loading: false, fetchedAt: 0, ok: false, forbidden: false, total: 0, staleAfter: 15, list: [] },
     /* edge zones status (E4.5) — the same on-demand + freshness-guard shape:
        it merges the nodes' last ten-second windows, so a 10s refresh is the
@@ -509,6 +513,61 @@
     if (more) more.classList.toggle("is-active", PHONE_BAR.indexOf(cur.id) < 0);
   }
 
+  /* ---------- addresses ----------
+     Every view, attack and host has its own address, in the fragment: the page
+     is one file, and what follows "#" is never sent to a server or a proxy's
+     log. An attack's part is the engine's id for it, taken as it is. */
+  var PATH = { overview: "", attacks: "attacks", attack: "attacks", bans: "mitigation", hosts: "hosts", traffic: "traffic",
+    edge: "sites", edgenodes: "request-filters", settings: "settings", hostgroups: "settings/hostgroups" };
+  function addressOf() {
+    var v = state.view, tail = v === "attack" ? state.attackKey : v === "hosts" ? state.hostKey : null;
+    return "#/" + PATH[v] + (tail ? "/" + tail : "");
+  }
+  /* the view an address names, and the attack or host in it; null when it names
+     nothing this console has */
+  function readAddress() {
+    var p = w.location.hash.replace(/^#\/?/, "");
+    try { p = decodeURIComponent(p); } catch (e) {}
+    p = p.replace(/\/+$/, "");
+    if (p.indexOf("attacks/") === 0) return K.atk.parseId(p.slice(8)) ? { view: "attack", key: p.slice(8) } : null;
+    if (p.indexOf("hosts/") === 0) return K.atk.isAddr(p.slice(6)) ? { view: "hosts", key: K.canonIP(p.slice(6)) } : null;
+    for (var v in PATH) if (PATH[v] === p) return { view: v, key: null };
+    return null;
+  }
+  /* Put the page's address in the bar: a new entry for Back when the operator
+     goes somewhere, in place when only the address needs correcting. */
+  function writeAddress(replace) {
+    var a = addressOf();
+    if (w.location.hash !== a) w.history[replace ? "replaceState" : "pushState"](null, "", a);
+    var sec = sectionOf(state.view), what = null;
+    if (state.view === "attack") what = (K.atk.parseId(state.attackKey) || {}).target;
+    else if (state.view === "hosts") what = state.hostKey;
+    document.title = (what || I.t(sec.key)) + " — Kapkan";
+  }
+  /* Show what the address names: at start, on Back and Forward, and when it is
+     edited by hand. */
+  function followAddress() {
+    var to = readAddress() || { view: "overview", key: null };
+    /* an address can name a section this deployment does not have */
+    var gate = VIEW_GATE[to.view];
+    if (gate && state.lastPollAt && !gate(API.getStatus())) to = { view: "overview", key: null };
+    if (to.view === "attack") showAttack(to.key);
+    if (to.view === "hosts" && to.key && to.key !== state.hostKey) {
+      state.hostKey = to.key;
+      state.expanded.add("host:" + to.key);
+      state.hostQ = to.key; state.hostShown = HOST_PAGE;
+    } else if (to.view === "hosts" && !to.key) state.hostKey = null;
+    state.view = to.view;
+    state.lastTab[sectionOf(to.view).id] = to.view;
+    writeAddress(true);
+  }
+  function showAttack(key) {
+    if (state.attackKey === key) return;
+    state.attackKey = key;
+    state.atkMetric = null;
+    state.expanded.forEach(function (k) { if (k === "atk:flows" || k.indexOf("atk:src:") === 0) state.expanded.delete(k); });
+  }
+
   /* ---------- live region ---------- */
   function announce(msg) { var r = document.getElementById("liveRegion"); r.textContent = ""; setTimeout(function () { r.textContent = msg; }, 60); }
   function announceRung(ctx) {
@@ -536,6 +595,7 @@
       state.view = v;
       state.lastTab[sectionOf(v).id] = v;
       setMore(false);
+      writeAddress();
       renderView();
       /* The control just used may have gone with the old view (a tab, a
          card's button) or with the More sheet; focus then moves into the new
@@ -562,7 +622,7 @@
       actions.setView(shown.indexOf(v) >= 0 ? v : (shown[0] || sec.views[0]));
       document.getElementById("main").scrollTop = 0;
     },
-    setLocale: function (loc) { I.set(loc); buildShell(); renderShellDynamic(buildCtx()); renderView(); },
+    setLocale: function (loc) { I.set(loc); writeAddress(true); buildShell(); renderShellDynamic(buildCtx()); renderView(); },
     setTheme: function (pref) { Theme.set(pref); },
     setFilter: function (k, v) { state.filters[k] = v; renderView(); },
     resetFilters: function () { state.filters = { scope: "", dir: "", type: "", group: "", prot: "", q: "" }; renderView(); },
@@ -578,7 +638,16 @@
     setHostQuery: function (q) { state.hostQ = q; state.hostShown = HOST_PAGE; renderView(); },
     moreHosts: function () { state.hostShown += HOST_PAGE; renderView(); },
     setOvUnit: function (u) { state.ovUnit = u; renderView(); },
-    toggleHost: function (ip) { if (state.expanded.has(ip)) state.expanded.delete(ip); else state.expanded.add(ip); renderView(); },
+    toggleHost: function (ip) {
+      var open = !state.expanded.has(ip);
+      if (open) state.expanded.add(ip); else state.expanded.delete(ip);
+      /* a host's row, opened: the address names it. Not a step for Back */
+      if (ip.indexOf("host:") === 0) {
+        if (open) state.hostKey = ip.slice(5); else if (state.hostKey === ip.slice(5)) state.hostKey = null;
+        writeAddress(true);
+      }
+      renderView();
+    },
     loadTraffic: function (key) {
       var t = state.traffic;
       if (t.loading) return;
@@ -594,6 +663,16 @@
     /* nodes inventory — same on-demand + freshness-guard shape as loadTraffic.
        10s: half a stale_after, so a lost node is never shown as up for longer
        than the API itself would claim it. */
+    loadShares: function (force) {
+      var s = state.shares;
+      if (s.loading || (!force && Date.now() - s.fetchedAt < 10000)) return;
+      s.loading = true;
+      API.getShares().then(function (r) {
+        s.loading = false; s.fetchedAt = Date.now();
+        if (r.ok) s.list = r.shares;
+        if (state.view === "settings") renderView();
+      });
+    },
     loadNodes: function () {
       var n = state.nodes;
       if (n.loading) return;
@@ -766,9 +845,7 @@
     },
     /* an attack opens on its own page; the key survives the attack ending */
     openAttack: function (a) {
-      state.attackKey = K.atk.key(a);
-      state.atkMetric = null;
-      state.expanded.forEach(function (k) { if (k === "atk:flows" || k.indexOf("atk:src:") === 0) state.expanded.delete(k); });
+      showAttack(K.atk.key(a));
       actions.setView("attack");
       document.getElementById("main").scrollTop = 0;
     },
@@ -817,14 +894,21 @@
     renderView(ctx);
     announceRung(ctx);
   }
+  /* one poll at a time: while the sign-in is open the last one waits for it */
+  var polling = false;
   function poll() {
+    if (polling) return Promise.resolve();
+    polling = true;
     return API.refresh().then(function () {
-      state.online = true; state.lastPollAt = Date.now(); pushBuf(state.lastPollAt); render();
+      var first = !state.lastPollAt;
+      state.online = true; state.lastPollAt = Date.now(); pushBuf(state.lastPollAt);
+      if (first) followAddress();   /* only now is it known which sections there are */
+      render();
     }, function (e) {
       if (w.console) w.console.warn("poll failed", e);
       state.online = false;
       renderShellDynamic(buildCtx());   /* the duty light goes out; the views keep the last good data */
-    }).catch(function (e) { if (w.console) w.console.warn("render failed", e); });
+    }).catch(function (e) { if (w.console) w.console.warn("render failed", e); }).then(function () { polling = false; });
   }
 
   /* ---------- ticker (1s) — countdowns + bars only ---------- */
@@ -856,16 +940,33 @@
   /* ---------- boot ---------- */
   function boot() {
     I.init();
+    /* a temporary link to one attack: its own page, none of the console */
+    if (w.Shared.token()) { w.Shared.open(w.Shared.token()); return; }
     API.init();
+    followAddress();
     buildShell();
     /* a theme change (the bar's switch, Settings, or the OS while "as the
        system" is chosen) re-labels the switch and redraws the view, so the
        Settings choice it shows stays true */
     Theme.onChange(function () { buildShell(); renderShellDynamic(buildCtx()); renderView(); });
+    /* before the first read: it waits for the sign-in, and a link can be
+       pasted into the bar meanwhile */
+    var ready = false;
+    w.addEventListener("popstate", function () {
+      if (w.Shared.token()) { w.location.reload(); return; }
+      var had = document.activeElement;
+      followAddress();
+      if (!ready) return;
+      setMore(false); K.closeConfirm(); renderView();
+      document.getElementById("main").scrollTop = 0;
+      if (had && had !== document.body && had.closest("[hidden]")) focusView(state.view);
+    });
     API.refresh().then(function () { state.online = true; state.lastPollAt = Date.now(); prefill(); pushBuf(state.lastPollAt); }).catch(function () {}).then(function () {
-      render();
+      ready = true;
+      followAddress();   /* again: only now is it known which sections there are */
       setInterval(poll, API.POLL_MS);
       setInterval(tick, 1000);
+      render();   /* last: a view that fails to draw does not stop the polling */
     });
   }
 

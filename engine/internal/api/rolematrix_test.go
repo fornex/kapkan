@@ -104,6 +104,13 @@ edge:
 		// A reload rewrites every tenant's policy and the token set: unscoped
 		// operators only.
 		{"POST", "/api/v1/config/reload", `{}`, "", map[string]bool{"operator": true}},
+		// The temporary links to one attack: operators make, list and revoke
+		// them. The page behind a link opens to the link's own token and to
+		// nothing else, an operator's token included.
+		{"GET", "/api/v1/shares", "", "", map[string]bool{"operator": true, "scoped": true}},
+		{"POST", "/api/v1/shares", `{"attack_id":"203.0.113.10/incoming/1"}`, "", map[string]bool{"operator": true, "scoped": true}},
+		{"DELETE", "/api/v1/shares/0011223344556677", "", "DELETE /api/v1/shares/{id}", map[string]bool{"operator": true, "scoped": true}},
+		{"GET", "/api/v1/shared/attack", "", "", map[string]bool{}},
 		// The source-block channel: operator-only writes, like ban/unban. The
 		// agent role is DENIED on purpose — its trust model is rules-read plus
 		// an advisory report, and a write that installs kernel rules must not

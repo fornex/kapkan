@@ -103,7 +103,7 @@ func mattermostCard(p Payload) mmAttachment {
 	if p.DryRun {
 		mode = "DRY-RUN"
 	}
-	a := mmAttachment{Title: fmt.Sprintf("DDoS attack %s [%s]", verb, mode)}
+	a := mmAttachment{Title: fmt.Sprintf("DDoS attack %s [%s]", verb, mode), TitleLink: p.AttackURL}
 	if p.Direction == "outgoing" {
 		a.Title += " [OUTGOING]"
 		a.Text = "The host is attacking others (likely compromised)."

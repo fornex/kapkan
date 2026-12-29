@@ -235,3 +235,26 @@ func TestSFlowInterfaceFormat(t *testing.T) {
 		}
 	}
 }
+
+// TestEventID: one attack has one id from start to end, and no two subjects,
+// directions or starts share one.
+func TestEventID(t *testing.T) {
+	at := time.Unix(1700000000, 900_000_000)
+	host := Event{Scope: ScopeHost, Target: netip.MustParseAddr("2001:db8::1"), Group: "web", Direction: DirIncoming, At: at}
+	if got, want := host.ID(), "2001:db8::1/incoming/1700000000"; got != want {
+		t.Errorf("host id = %q, want %q", got, want)
+	}
+	end := host
+	end.StartedAt, end.At = at, at.Add(time.Hour)
+	if end.ID() != host.ID() {
+		t.Errorf("end id %q differs from start id %q", end.ID(), host.ID())
+	}
+	group := Event{Scope: ScopeGroup, Group: "web", Direction: DirOutgoing, At: at}
+	if got, want := group.ID(), "group:web/outgoing/1700000000"; got != want {
+		t.Errorf("group id = %q, want %q", got, want)
+	}
+	carpet := Event{Scope: ScopePrefix, Target: netip.MustParseAddr("203.0.113.0"), Prefix: "203.0.113.0/24", Direction: DirIncoming, At: at}
+	if got, want := carpet.ID(), "prefix:203.0.113.0/24/incoming/1700000000"; got != want {
+		t.Errorf("carpet id = %q, want %q", got, want)
+	}
+}
