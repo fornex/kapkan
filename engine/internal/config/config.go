@@ -1388,6 +1388,15 @@ type API struct {
 	// reload). When set it supersedes token_env.
 	Tokens []APIToken `yaml:"tokens"`
 
+	// ShareTTLHours is how long a temporary read-only link to one attack lives
+	// (default 72, at most 720). While it is 0 no link opens and none can be made.
+	ShareTTLHours int `yaml:"share_ttl_hours"`
+	// StateFile is a writable absolute path where the links are kept (the hash
+	// of each link's token and a copy of its attack), so they survive a restart.
+	// Empty (the default): a restart closes them. Written 0600. Read at startup:
+	// a reload does not move the links.
+	StateFile string `yaml:"state_file"`
+
 	// TokenSpecs is the resolved token set (env names + roles, never secrets),
 	// populated by validate(). Empty leaves the API open.
 	TokenSpecs []TokenSpec `yaml:"-"`
@@ -1646,6 +1655,39 @@ func (c *Config) validatePublicURL() error {
 	return nil
 }
 
+// SharedURL is the console's page for the holder of a temporary link, or ""
+// when api.public_url is unset. The token sits in the fragment, which a browser
+// never sends.
+func (a API) SharedURL(token string) string {
+	if a.PublicURL == "" {
+		return ""
+	}
+	return a.PublicURL + "/#/shared/" + token
+}
+
+func (c *Config) validateShares() error {
+	if h := c.API.ShareTTLHours; h < 0 || h > 720 {
+		return fmt.Errorf("api.share_ttl_hours must be in 0..720 (0 turns the links off), got %d", h)
+	}
+	if c.API.StateFile == "" {
+		return nil
+	}
+	if !filepath.IsAbs(c.API.StateFile) {
+		return fmt.Errorf("api.state_file must be an absolute path, got %q", c.API.StateFile)
+	}
+	// Two writers of two shapes to one file would clobber each other.
+	others := map[string]string{"ban.state_file": c.Ban.StateFile}
+	if c.Edge != nil {
+		others["edge.state_file"], others["edge.zones_file"] = c.Edge.StateFile, c.Edge.ZonesFile
+	}
+	for name, path := range others {
+		if path != "" && filepath.Clean(path) == filepath.Clean(c.API.StateFile) {
+			return fmt.Errorf("api.state_file %q must not be the same file as %s", c.API.StateFile, name)
+		}
+	}
+	return nil
+}
+
 // DashboardEnabled reports whether the embedded UI should be served.
 func (a API) DashboardEnabled() bool { return a.Dashboard == nil || *a.Dashboard }
 
@@ -1684,6 +1726,7 @@ func Parse(raw []byte) (*Config, error) {
 	// keeps the safe value.
 	cfg := &Config{DryRun: true}
 	cfg.BGP.ListenPort = -1
+	cfg.API.ShareTTLHours = 72 // an explicit 0 turns the links off
 	// Graceful Restart is on by default; an absent graceful_restart block keeps
 	// it enabled, while `enabled: false` in the file overrides this. Timers
 	// resolve to their defaults in validateBGP.
@@ -1860,6 +1903,9 @@ func (c *Config) validate() error {
 		return fmt.Errorf("api.listen: invalid address %q: %w", c.API.Listen, err)
 	}
 	if err := c.validatePublicURL(); err != nil {
+		return err
+	}
+	if err := c.validateShares(); err != nil {
 		return err
 	}
 	if err := c.validateEdgeScope(); err != nil {

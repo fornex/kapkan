@@ -141,6 +141,8 @@ key, is [kapkan.io/docs/configuration](https://kapkan.io/docs/configuration):
 | `api.token_env` / `api.tokens` | API auth: a single operator token (`token_env`) or a role-based `tokens` list (`viewer`/`operator`/`agent`); secrets come from the named env vars. A `viewer` or `operator` token may carry a `tenant` scope (one a hostgroup or a zone uses); an `agent` token may not, and takes `node` instead — exactly one `edge.nodes[]` or `scrubbing.nodes[]` name, the only node it may then act as. Unbound, an agent token can act as **any** node: it keeps working, named by `-check-config`, the log and the edge inventory, and becomes a config error once any edge node has a placement scope. See [Authentication](#authentication) and [Multi-tenancy](#multi-tenancy). |
 | `api.dashboard` | Serve the embedded operator console on the API listener. Default true; false leaves only the JSON API and metrics. |
 | `api.public_url` | The address people open the console at, scheme and host only (`https://kapkan.example.net`). With it set, start and end notifications link to the attack's page, and the webhook payload carries it as `attack_url`. Opening the link needs a console token. Default unset: no links. |
+| `api.share_ttl_hours` | How long a temporary read-only link to one attack lives, 1–720 hours (default 72). While it is `0` no link opens and none can be made. An operator makes a link on the attack's page and revokes it there or in Settings; both are written to the audit log. The link opens that attack only: no hostgroup, network, router or other host is shown. Kapkan stores the hash of the link's token, never the token. Needs API tokens: without them everyone who reaches the console already sees everything. |
+| `api.state_file` | Absolute writable path where those links are kept, with a copy of each one's attack, written `0600`. Unset (default): a restart closes them. Read at startup: a new path takes effect at the next restart. |
 | `storage.clickhouse` | Optional history in ClickHouse — attacks, traffic, the audit trail and the edge nodes' windows and events — under one switch and one `ttl_days` (see [Storage](#storage-optional)). Absent = kapkan runs entirely on live data, and the history routes answer `available: false`. |
 | `update_check` | Opt-in check for a newer release (`enabled`, `interval_seconds`, `channel`, `url`, `notify`). **Off by default — kapkan never phones home.** When on it transmits only the HTTP request itself, never node identity, config or attack data. |
 
@@ -794,10 +796,14 @@ All endpoints are served on `api.listen`.
 | `GET /api/v1/hosts` | Tracked-host snapshot: per-direction rates, learned baselines, attack state (top-talkers data). |
 | `GET /api/v1/bans` | All bans, active and historical. |
 | `GET /api/v1/traffic` | Persisted per-host rate history (the Traffic/Reports view). Returns `available: false` — not an error — when [storage](#storage-optional) is disabled. |
-| `GET /api/v1/audit` | Operator-attributed audit trail: who banned/unbanned, blocked/unblocked a source, pulled or cleared an edge lever, or reloaded — when, and the outcome — plus the fingerprint plane's automatic source blocks (`source: "auto"`). Tenant-scoped server-side. Also `available: false` without storage. |
+| `GET /api/v1/audit` | Operator-attributed audit trail: who banned/unbanned, blocked/unblocked a source, pulled or cleared an edge lever, made or revoked a link to an attack, or reloaded — when, and the outcome — plus the fingerprint plane's automatic source blocks (`source: "auto"`). Tenant-scoped server-side. Also `available: false` without storage. |
 | `POST /api/v1/ban` | Manually ban an address: `{"ip":"203.0.113.66"}`. Respects the whitelist, the cap, and the `networks` scope. |
 | `POST /api/v1/unban` | Manually withdraw a ban: `{"ip":"203.0.113.66"}`. |
 | `POST /api/v1/config/reload` | Re-read the config file (same as `SIGHUP`). |
+| `GET /api/v1/shares` | Open temporary links to attacks (operator): `id`, `attack_id`, who made it, when it expires. |
+| `POST /api/v1/shares` | Make one: `{"attack_id":"203.0.113.66/incoming/1767225600"}`, the `id` of an attack in `/api/v1/attacks`. The answer holds the link's `token`, shown this once, and its `url` when `api.public_url` is set. At most 200 links at a time, 50 of them by one tenant's operators. |
+| `DELETE /api/v1/shares/{id}` | Revoke one. Safe to repeat; `500` means the link is closed but `api.state_file` could not be rewritten. |
+| `GET /api/v1/shared/attack` | The one attack a link shows. Takes the link's own token as the bearer, and no API token. |
 | `POST /api/v1/dataplane/sources` | Drop a source in the XDP data plane, scoped to one victim, with a **mandatory** TTL (1s-24h): `{"victim":"203.0.113.10","source":"198.51.100.7","ttl_seconds":600}`. For whoever already terminates the victim's traffic. `operator` only — `agent` is denied. |
 | `POST /api/v1/dataplane/sources/unblock` | Remove one source block immediately (same `victim`/`source` body). |
 | `GET /api/v1/dataplane/rules` | The rule table a [scrub node](#managed-scrubbing-nodes) enforces, as a long poll (ETag'd); with `?node=<name>` the poll is that node's liveness signal. **`agent` or unscoped `operator` only** — not viewer; a node-bound token polls only as its node. |
@@ -868,7 +874,7 @@ api:
 For role-based access use `tokens` instead — each names the env var holding its secret and
 a role: **viewer** (read-only: status, attacks, hosts, bans, traffic, audit, the edge zone
 status and history — the node inventories and edge events for unscoped tokens only),
-**operator** (read plus manual ban/unban, source blocks, the edge lever and config reload),
+**operator** (read plus manual ban/unban, source blocks, temporary links to attacks, the edge lever and config reload),
 or **agent** (a scrubbing or edge node's credential, bound to that node with `node`):
 
 ```yaml

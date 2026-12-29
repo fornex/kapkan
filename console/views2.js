@@ -241,7 +241,8 @@
       h("div", { class: "cols-2" }, [statusCard, netCard]),
       h("div", { class: "cols-2 mt-4" }, [thrCard, bgpCard]),
       h("div", { class: "mt-4" }, dpCard),
-      h("div", { class: "cols-2 mt-4" }, [reloadCard, lookCard(ctx)])
+      h("div", { class: "cols-2 mt-4" }, [reloadCard, lookCard(ctx)]),
+      w.Shared.card(ctx)
     ]);
   }
 

@@ -32,6 +32,7 @@ var dashboardAssets = map[string]dashboardAsset{
 	"GET /favicon.svg":    {"static/favicon.svg", "image/svg+xml; charset=utf-8"},
 	"GET /theme.js":       {"static/theme.js", "text/javascript; charset=utf-8"},
 	"GET /app.js":         {"static/app.js", "text/javascript; charset=utf-8"},
+	"GET /shared.js":      {"static/shared.js", "text/javascript; charset=utf-8"},
 	"GET /api.js":         {"static/api.js", "text/javascript; charset=utf-8"},
 	"GET /components.js":  {"static/components.js", "text/javascript; charset=utf-8"},
 	"GET /i18n.js":        {"static/i18n.js", "text/javascript; charset=utf-8"},

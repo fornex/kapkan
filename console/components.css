@@ -1075,3 +1075,17 @@ textarea.input { height: auto; padding: 8px 12px; }
 .signin__keep { display: flex; align-items: flex-start; gap: var(--s-3); }
 .signin__keep input { width: 18px; height: 18px; margin: 2px 0 0; flex: none; accent-color: var(--accent); }
 .signin__sub { margin-top: 2px; font-size: var(--t-sm); color: var(--muted); text-wrap: pretty; }
+
+/* ---------- temporary links to one attack (shared.js) ---------- */
+.share__url { width: 100%; font-size: var(--t-sm); margin-bottom: var(--s-3); }
+.share__err { font-size: var(--t-sm); color: var(--active); margin-top: var(--s-2); }
+.share__err:empty { display: none; }
+.share__sub { font-size: var(--t-sm); font-weight: 500; color: var(--text-strong); margin: var(--s-4) 0 0; padding-top: var(--s-3); border-top: 1px solid var(--border); }
+.share__list { list-style: none; margin: 0; padding: 0; max-height: 200px; overflow-y: auto; }
+.share__list li { display: flex; align-items: center; justify-content: space-between; gap: var(--s-3); padding-top: var(--s-2); font-size: var(--t-sm); overflow-wrap: anywhere; }
+.share__list .btn { flex: none; }
+.brand.is-static { cursor: default; }
+.share-note { margin: 0 0 var(--s-4); padding: var(--s-3) var(--s-4); background: var(--elevated); border: 1px solid var(--border-strong); border-radius: var(--r-lg); }
+.share-foot { margin-top: var(--s-5); font-size: var(--t-sm); color: var(--muted); }
+.share__list.is-card { max-height: none; }
+.share__list.is-card li:first-child { padding-top: 0; }

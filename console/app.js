@@ -90,6 +90,8 @@
     /* scrubbing nodes — fetched on demand with a freshness guard, NOT in the
        3s poll: liveness moves at stale_after (15s) pace and the endpoint walks
        the ban table, so refreshing it with the firehose buys nothing */
+    /* the open temporary links, for Settings: same on-demand shape as nodes */
+    shares: { loading: false, fetchedAt: 0, list: [] },
     nodes: { loading: false, fetchedAt: 0, ok: false, forbidden: false, total: 0, staleAfter: 15, list: [] },
     /* edge zones status (E4.5) — the same on-demand + freshness-guard shape:
        it merges the nodes' last ten-second windows, so a 10s refresh is the
@@ -661,6 +663,16 @@
     /* nodes inventory — same on-demand + freshness-guard shape as loadTraffic.
        10s: half a stale_after, so a lost node is never shown as up for longer
        than the API itself would claim it. */
+    loadShares: function (force) {
+      var s = state.shares;
+      if (s.loading || (!force && Date.now() - s.fetchedAt < 10000)) return;
+      s.loading = true;
+      API.getShares().then(function (r) {
+        s.loading = false; s.fetchedAt = Date.now();
+        if (r.ok) s.list = r.shares;
+        if (state.view === "settings") renderView();
+      });
+    },
     loadNodes: function () {
       var n = state.nodes;
       if (n.loading) return;
@@ -928,6 +940,8 @@
   /* ---------- boot ---------- */
   function boot() {
     I.init();
+    /* a temporary link to one attack: its own page, none of the console */
+    if (w.Shared.token()) { w.Shared.open(w.Shared.token()); return; }
     API.init();
     followAddress();
     buildShell();
@@ -939,6 +953,7 @@
        pasted into the bar meanwhile */
     var ready = false;
     w.addEventListener("popstate", function () {
+      if (w.Shared.token()) { w.location.reload(); return; }
       var had = document.activeElement;
       followAddress();
       if (!ready) return;
