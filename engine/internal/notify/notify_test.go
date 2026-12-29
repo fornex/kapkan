@@ -321,3 +321,55 @@ func TestTelegramSampleTruncatesSources(t *testing.T) {
 		}
 	}
 }
+
+func withPublicURL(yaml string) string {
+	return strings.Replace(yaml, "\napi:\n", "\napi:\n  public_url: \"https://kapkan.example.net/\"\n", 1)
+}
+
+// TestAttackURL: with api.public_url every channel links to the attack's page,
+// the same one at the start and at the end; without it no channel does.
+func TestAttackURL(t *testing.T) {
+	start := sampleEvent()
+	end := start
+	end.StartedAt, end.At = start.At, start.At.Add(5*time.Minute)
+	const base = "https://kapkan.example.net/#/attacks/"
+
+	linked := New(storeFrom(t, withPublicURL(yamlWith(""))), discardLogger())
+	bare := New(storeFrom(t, yamlWith("")), discardLogger())
+	ban := &mitigate.Ban{State: mitigate.BanActive, Method: "blackhole", Route: "203.0.113.50/32"}
+
+	want := base + start.ID()
+	for name, p := range map[string]Payload{
+		"started": linked.buildPayload("attack_started", start, ban),
+		"ended":   linked.buildPayload("attack_ended", end, nil),
+	} {
+		if p.AttackURL != want {
+			t.Errorf("%s: attack_url = %q, want %q", name, p.AttackURL, want)
+		}
+		for channel, text := range map[string]string{
+			"telegram": formatTelegram(p), "slack": formatSlack(p),
+			"email": string(emailMessage(config.Email{}, p)),
+		} {
+			line := "\n" + want
+			if channel == "email" {
+				line = "\r\nDetails: " + want + "\r\n"
+			}
+			if !strings.Contains(text, line) {
+				t.Errorf("%s %s does not link to the attack on a line of its own:\n%s", name, channel, text)
+			}
+		}
+		if got := mattermostCard(p).TitleLink; got != want {
+			t.Errorf("%s mattermost title_link = %q", name, got)
+		}
+	}
+
+	p := bare.buildPayload("attack_started", start, ban)
+	body, err := json.Marshal(p)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if strings.Contains(string(body)+formatTelegram(p)+formatSlack(p)+string(emailMessage(config.Email{}, p)), "#/attacks/") ||
+		strings.Contains(string(body), "attack_url") {
+		t.Errorf("a link without api.public_url: %s", body)
+	}
+}

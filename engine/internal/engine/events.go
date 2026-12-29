@@ -2,6 +2,7 @@ package engine
 
 import (
 	"net/netip"
+	"strconv"
 	"time"
 )
 
@@ -182,6 +183,25 @@ type Event struct {
 	// learned baseline), warm-up state, and the protocol-share breakdown that
 	// drove classification (AttackStarted only).
 	Reason *Reason `json:"reason,omitempty"`
+}
+
+// ID names the attack the event belongs to: its subject, its direction and the
+// second it began. It is the same for the start and the end of one attack, and
+// it is what the console's links and /api/v1/attacks identify an attack by.
+// Every part is safe in a URL fragment as it stands.
+func (ev Event) ID() string {
+	subject := ev.Target.String()
+	switch ev.Scope {
+	case ScopeGroup:
+		subject = "group:" + ev.Group
+	case ScopePrefix:
+		subject = "prefix:" + ev.Prefix
+	}
+	began := ev.StartedAt
+	if began.IsZero() {
+		began = ev.At // AttackStarted carries only At
+	}
+	return subject + "/" + string(ev.Direction) + "/" + strconv.FormatInt(began.Unix(), 10)
 }
 
 // Reason explains why a detection fired, captured at the moment the threshold

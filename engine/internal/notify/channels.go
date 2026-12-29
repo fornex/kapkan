@@ -82,7 +82,9 @@ func formatSlack(p Payload) string {
 		if p.Route != "" {
 			fmt.Fprintf(&b, " (`%s`)", p.Route)
 		}
+		b.WriteString("\n")
 	}
+	b.WriteString(p.AttackURL)
 	// Slack requires &, < and > escaped in message text; none of our own
 	// formatting uses them, so escaping the whole text is safe.
 	return slackEscaper.Replace(b.String())
@@ -250,6 +252,9 @@ func emailMessage(cfg config.Email, p Payload) []byte {
 		}
 	}
 	fmt.Fprintf(&b, "At: %s\r\n", p.At.Format(time.RFC3339))
+	if p.AttackURL != "" {
+		fmt.Fprintf(&b, "Details: %s\r\n", p.AttackURL)
+	}
 	return b.Bytes()
 }
 

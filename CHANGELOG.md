@@ -25,6 +25,8 @@ security-relevant.
   for their interfaces, shown where an attack's page says which router and interface it came
   through. Optional, no migration. Install the new binary before you add the block: an older one
   refuses the unknown key.
+- **Added** `api.public_url`: the address people open the console at. With it set, attack
+  notifications link to the attack's page. Optional, no migration; an older binary refuses the key.
 
 ### Added
 
@@ -39,6 +41,14 @@ security-relevant.
   receiver outside your network learns those router addresses and interface numbers.
 - `GET /api/v1/attacks` is gzipped for a client that sends `Accept-Encoding: gzip`: the longer lists
   about double a full response.
+- Every view, attack and host in the console has its own address, so Back, Forward, reload and a
+  link in a ticket work. A link to an attack that has left the list says which attack it was and
+  that it is gone. `/api/v1/attacks` gives each attack the `id` its address uses.
+- Notifications link to the attack's page when `api.public_url` is set: Telegram, Slack, Mattermost
+  and email, and `attack_url` in the webhook payload and the exec hook's input.
+- The console asks for the token on a sign-in page instead of a browser prompt and says why a token
+  was refused. "Remember on this device" (off by default) keeps the token until you sign out in
+  Settings; signing out removes it from every tab of that browser.
 
 ### Fixed
 

@@ -35,6 +35,9 @@ const maxRecentAttacks = 100
 // Attack is the API view of one detected attack (active or historical).
 // Group-scoped attacks (a hostgroup's total traffic) carry no target.
 type Attack struct {
+	// ID identifies the attack across polls, from its start to the recent list
+	// (engine.Event.ID): the console's page for it is /#/attacks/<id>.
+	ID     string       `json:"id"`
 	Scope  engine.Scope `json:"scope"`
 	Target netip.Addr   `json:"target"`
 	Group  string       `json:"group,omitempty"`
@@ -230,6 +233,7 @@ func auditRow(c caller, action, result, target, targetType, reason, banState str
 // endpoint. ban may be nil.
 func (s *Server) RecordAttackStarted(ev engine.Event, ban *mitigate.Ban) {
 	a := &Attack{
+		ID:             ev.ID(),
 		Scope:          ev.Scope,
 		Target:         ev.Target,
 		Group:          ev.Group,
@@ -269,6 +273,7 @@ func (s *Server) RecordAttackEnded(ev engine.Event, ban *mitigate.Ban) {
 		// (e.g. after an API restart). Populate every field from the event
 		// so the recent ring is not left with zero rate/threshold/dry-run.
 		a = &Attack{
+			ID:        ev.ID(),
 			Scope:     ev.Scope,
 			Target:    ev.Target,
 			Group:     ev.Group,

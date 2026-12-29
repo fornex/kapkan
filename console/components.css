@@ -1063,3 +1063,15 @@ textarea.input { height: auto; padding: 8px 12px; }
 @media (max-width: 560px) {
   .cols-3 { grid-template-columns: 1fr; }
 }
+
+/* ---------- sign-in ---------- */
+.signin { position: fixed; inset: 0; z-index: 200; display: grid; place-items: center; overflow-y: auto; padding: var(--s-4); background: var(--base); }
+.signin__card { width: 100%; max-width: 380px; display: flex; flex-direction: column; gap: var(--s-4); padding: var(--s-6); background: var(--elevated); border: 1px solid var(--border); border-radius: var(--r-lg); }
+.signin__title { margin: 0; font-size: 20px; line-height: 28px; font-weight: 500; color: var(--text-strong); }
+.signin__field { display: flex; flex-direction: column; gap: 6px; font-size: var(--t-sm); }
+.signin__field .input { width: 100%; height: 44px; }
+.signin__err { font-size: var(--t-sm); color: var(--active); }
+.signin__err:empty { display: none; }
+.signin__keep { display: flex; align-items: flex-start; gap: var(--s-3); }
+.signin__keep input { width: 18px; height: 18px; margin: 2px 0 0; flex: none; accent-color: var(--accent); }
+.signin__sub { margin-top: 2px; font-size: var(--t-sm); color: var(--muted); text-wrap: pretty; }
