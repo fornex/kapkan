@@ -19,6 +19,8 @@ security-relevant.
 
 ## [Unreleased]
 
+## [1.12.0] - 2026-12-31
+
 ### Config changes
 
 - **Added** `exporters` (`address`, `name`, `interfaces`): names for the routers that send flows and
@@ -29,6 +31,15 @@ security-relevant.
   notifications link to the attack's page. Optional, no migration; an older binary refuses the key.
 - **Added** `api.share_ttl_hours` (default 72, `0` turns the links off) and `api.state_file` for
   temporary read-only links to one attack. Optional, no migration; an older binary refuses the keys.
+- **Added** `steering.consumer` in `edge.yaml`: the name your speaker's consumer reads `GET /steer` under. The
+  node's report counts that reader's reads alone, and `kapkan edge -s drain|undrain -wait` waits for it when no
+  `-consumer` is given, so a monitor reading `/steer` under another name never passes for your speaker. Empty
+  (the default) is the shipped bird2 consumer, `kapkan-steer-bird`. A speaker driven through `kapkan edge -steer`
+  (ExaBGP, keepalived) sets it to the name it passes with `-consumer`, or to `kapkan-edge-steer` without one;
+  until it does, the brain's inventory shows its verdicts as never read, and `-wait` fails at its bound, naming
+  the reads it ignored. Every `kapkan edge -steer` run without `-consumer`, a check by hand or a monitor's, reads
+  as `kapkan-edge-steer` too and would count as that speaker's read, so give the speaker a `-consumer` name of
+  its own. Install the new binary before you add the key: an older one refuses it.
 
 ### Added
 
@@ -55,6 +66,25 @@ security-relevant.
   revoke it. The link opens that attack only and shows no hostgroup, network, router or other host.
   Kapkan stores the hash of the link's token, and writes making and revoking a link to the audit
   log. API: `/api/v1/shares` and, for the link's own token, `GET /api/v1/shared/attack`.
+- **edge: the brain witnesses steering and never acts on it.** A node's report now says what it asks its own BGP
+  speaker to do with each steered address, when that speaker last read it, since when the node steers, and how
+  often it reports (`report_interval_seconds`); the steering block is never cut to fit. `GET /api/v1/edge/nodes`
+  shows it per node as `steering.requested` (what the node requests, never what a router carries), lists in
+  `steering.unread` each address its speaker had not read for 30 s, and marks `stale` a claim older than three of
+  the report intervals its node states, or than a minute when that is longer (an interval counts up to an hour; a
+  report that states none goes by the gap since its node's previous report instead, and stands two minutes when
+  it is the node's first since the brain started). New edge events: `steer_changed`, one per verdict change (one
+  for the addresses that changed alike in one report), and `steer_advice`, raised when at least two, and at least
+  half, of the alive nodes steering one address ask to take it out for one reason, and cleared a minute after
+  that stops. The advice in force is also in the inventory's `steer_advice`, a warning in the brain's log and a
+  banner in the console's Sites → Request filters tab, beside a new Requested column. Advice only: nothing the
+  brain sees moves a route, a ban, a lever or the zone document.
+
+### Changed
+
+- `kapkan edge -s drain|undrain -wait` without `-consumer` waits for your speaker's consumer alone:
+  the name in `steering.consumer`, or `kapkan-steer-bird` when it is unset. It used to take any named
+  reader's read. If your speaker reads under another name, set `steering.consumer`.
 
 ### Fixed
 
@@ -84,15 +114,6 @@ security-relevant.
   `recover_after`, `hold_down.min_seconds`, `hold_down.max_seconds`, `vips`): the edge node's
   self-steering, off by default. No migration. Install the new binary before you add the block:
   an older one refuses the unknown key.
-- **Added** `steering.consumer` in `edge.yaml`: the name your speaker's consumer reads `GET /steer` under. The
-  node's report counts that reader's reads alone, and `kapkan edge -s drain|undrain -wait` waits for it when no
-  `-consumer` is given, so a monitor reading `/steer` under another name never passes for your speaker. Empty
-  (the default) is the shipped bird2 consumer, `kapkan-steer-bird`. A speaker driven through `kapkan edge -steer`
-  (ExaBGP, keepalived) sets it to the name it passes with `-consumer`, or to `kapkan-edge-steer` without one;
-  until it does, the brain's inventory shows its verdicts as never read, and `-wait` fails at its bound, naming
-  the reads it ignored. Every `kapkan edge -steer` run without `-consumer`, a check by hand or a monitor's, reads
-  as `kapkan-edge-steer` too and would count as that speaker's read, so give the speaker a `-consumer` name of
-  its own. Install the new binary before you add the key: an older one refuses it.
 
 ### Security
 
@@ -132,8 +153,7 @@ security-relevant.
   address gone from the kernel, a non-TLS answer or a drain withdraws: nothing the brain sends
   can. `kapkan edge -s drain|undrain|reset-holddown [-vip A] [-reason R] [-wait [-consumer NAME]]
   [-force]` drains the node or one address without the daemon, and `-wait` returns once your
-  speaker's consumer has read the new verdict (its name: `-consumer`, else `steering.consumer`,
-  else `kapkan-steer-bird`); a node without `state_dir/steering/state.json` starts drained
+  consumer has read the new verdict; a node without `state_dir/steering/state.json` starts drained
   (`new_node`) until every zone answers with its certificate, and `-s undrain -force` brings up
   the first node of a new address. `/healthz` gains a `steering` object, `-check` prints a live
   evaluation, and four metrics arrive (`kapkan_edge_steer_verdict`,
@@ -150,31 +170,18 @@ security-relevant.
   address it reads while `kapkan edge` is stopped, every period first looks at the listeners on that
   port in the kernel's TCP tables, and reads `kapkan edge` only while root listens on that address (or
   on a wildcard that keeps others off it), as `kapkan-edge.service` runs `kapkan edge`, and no other
-  user listens where the reads go; otherwise nothing is read and every address holds. With a wildcard
-  `STATUS_LISTEN`, read on `127.0.0.1`, another user's `[::]` does not count while root listens on an
-  IPv4 address of the port, or on one mapped into IPv6: beside it the kernel lets that user listen on
-  `[::]` for IPv6 alone, which takes none of the reads. The look reads the listeners alone, which the
-  kernel lists first, so it stays cheap under a flood of connections. When nothing listens on the box's
-  `:443` three periods in a row (the loopback probe refused and the kernel's TCP tables listing no
-  `:443` listener), it disables every mapped protocol whatever `kapkan edge` says. `DRY=1`, the
-  default, runs no `birdc` and logs `would_announce` and `would_withdraw`, and `kapkan edge -s drain
-  -wait` then exits `10`: the drain was read in dry mode only. With `DRY=0` it returns once the script
-  has read the drain, and the disable follows in the same period. bird2 2.0.8 or later. Releases carry
-  the three files in `deploy/`; a package puts the script in `/usr/local/bin` and the other two in
+  user listens where the reads go; otherwise nothing is read and every address holds. With a
+  wildcard `STATUS_LISTEN`, read on `127.0.0.1`, another user's `[::]` does not count while root
+  listens on an IPv4 address of the port, or on one mapped into IPv6: beside it the kernel lets that
+  user listen on `[::]` for IPv6 alone, which takes none of the reads. The look reads the listeners
+  alone, which the kernel lists first, so it stays cheap under a flood of connections.
+  When nothing listens on the box's `:443` three periods in a row (the loopback probe refused and the
+  kernel's TCP tables listing no `:443` listener), it disables every mapped protocol whatever
+  `kapkan edge` says. `DRY=1`, the default, runs no `birdc` and logs `would_announce` and
+  `would_withdraw`; `kapkan edge -s drain -wait -consumer kapkan-steer-bird` returns once it has read
+  the drain, and the disable follows in the same period. bird2 2.0.8 or later. Releases carry the
+  three files in `deploy/`; a package puts the script in `/usr/local/bin` and the other two in
   `/usr/share/kapkan/`.
-- **edge: the brain witnesses steering and never acts on it.** A node's report now says what it asks its own BGP
-  speaker to do with each steered address, when that speaker last read it, since when the node steers, and how
-  often it reports (`report_interval_seconds`); the steering block is never cut to fit. `GET /api/v1/edge/nodes`
-  shows it per node as `steering.requested` (what the node requests, never what a router carries), lists in
-  `steering.unread` each address its speaker had not read for 30 s, and marks `stale` a claim older than three of
-  the report intervals its node states, or than a minute when that is longer (an interval counts up to an hour; a
-  report that states none goes by the gap since its node's previous report instead, and stands two minutes when
-  it is the node's first since the brain started). New edge events: `steer_changed`, one per verdict change (one
-  for the addresses that changed alike in one report), and `steer_advice`, raised when at least two, and at least
-  half, of the alive nodes steering one address ask to take it out for one reason, and cleared a minute after
-  that stops. The advice in force is also in the inventory's `steer_advice`, a warning in the brain's log and a
-  banner in the console's Sites → Request filters tab, beside a new Requested column. Advice only: nothing the
-  brain sees moves a route, a ban, a lever or the zone document.
 
 ## [1.10.0] - 2026-12-15
 
