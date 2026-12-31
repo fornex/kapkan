@@ -296,7 +296,9 @@ func (n *Notifier) recordResult(channel string, err error) {
 	metrics.NotificationsTotal.WithLabelValues(channel, result).Inc()
 }
 
-// formatTelegram renders a human-readable HTML message for Telegram.
+// formatTelegram renders a human-readable HTML message for Telegram. Every
+// inserted string is escaped here, not in the helpers it shares with the other
+// channels: Telegram refuses the whole message over one stray "<" or "&".
 func formatTelegram(p Payload) string {
 	if p.Event == "update_available" {
 		emoji, kind := "⬆️", "Update available"
@@ -304,9 +306,9 @@ func formatTelegram(p Payload) string {
 			emoji, kind = "🔴", "Security update available"
 		}
 		msg := fmt.Sprintf("%s <b>kapkan: %s</b>\nCurrent: <code>%s</code>\nLatest: <code>%s</code>\n",
-			emoji, kind, p.CurrentVersion, p.LatestVersion)
+			emoji, kind, html.EscapeString(p.CurrentVersion), html.EscapeString(p.LatestVersion))
 		if p.ReleaseURL != "" {
-			msg += p.ReleaseURL
+			msg += html.EscapeString(p.ReleaseURL)
 		}
 		return msg
 	}
@@ -322,30 +324,30 @@ func formatTelegram(p Payload) string {
 	}
 	msg := fmt.Sprintf("%s <b>DDoS attack %s</b> [%s]\n", emoji, verb, mode)
 	if p.Scope == "group" {
-		msg += fmt.Sprintf("Target: hostgroup <code>%s</code> (total traffic)\n", p.Group)
+		msg += fmt.Sprintf("Target: hostgroup <code>%s</code> (total traffic)\n", html.EscapeString(p.Group))
 	} else {
-		msg += fmt.Sprintf("Target: <code>%s</code>\n", p.Target)
+		msg += fmt.Sprintf("Target: <code>%s</code>\n", html.EscapeString(p.Target))
 		if p.Group != "" && p.Group != "global" {
-			msg += fmt.Sprintf("Group: %s\n", p.Group)
+			msg += fmt.Sprintf("Group: %s\n", html.EscapeString(p.Group))
 		}
 	}
 	if p.Direction == "outgoing" {
 		msg += "⚠️ OUTGOING attack — the host is attacking others (likely compromised)\n"
 	}
 	if c := formatClassification(p.Classification); c != "" {
-		msg += c
+		msg += html.EscapeString(c)
 	}
 	if p.Metric != "" {
-		msg += fmt.Sprintf("Trigger: %s = %.0f (threshold %.0f)\n", p.Metric, p.Rate, p.Threshold)
+		msg += fmt.Sprintf("Trigger: %s = %.0f (threshold %.0f)\n", html.EscapeString(p.Metric), p.Rate, p.Threshold)
 	}
 	msg += fmt.Sprintf("Rates: %.0f pps / %.1f Mbps / %.0f fps\n", p.PPS, p.Mbps, p.FlowsPerSec)
 	if s := formatSample(p.Sample); s != "" {
-		msg += s
+		msg += html.EscapeString(s)
 	}
 	if p.BanState != "" {
-		msg += fmt.Sprintf("Ban: %s", p.BanState)
+		msg += fmt.Sprintf("Ban: %s", html.EscapeString(p.BanState))
 		if p.Route != "" {
-			msg += fmt.Sprintf(" (%s)", p.Route)
+			msg += fmt.Sprintf(" (%s)", html.EscapeString(p.Route))
 		}
 		msg += "\n"
 	}

@@ -60,6 +60,8 @@ security-relevant.
 
 - An attack's sample counted a router with `sampling.boundary[].egress_sampling` at twice its real
   volume, which skewed the shares and `total_packets`. It now counts as the detector does.
+- A Telegram notification could be refused, and so never arrive, when a name in it contained `<` or
+  `&`: an AS name from the GeoIP database, for one. Inserted text is now escaped.
 
 ## [1.11.0] - 2026-12-26
 
