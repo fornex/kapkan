@@ -4,6 +4,7 @@ import (
 	"context"
 	"encoding/json"
 	"fmt"
+	"io"
 	"net"
 	"net/http"
 	"net/http/httptest"
@@ -602,6 +603,12 @@ func TestEdgeZonesShutdownReleasesHold(t *testing.T) {
 		t.Fatalf("GET: %v", err)
 	}
 	etag := resp.Header.Get("ETag")
+	// Read to EOF before Close, like the node's poll: the connection is then
+	// pooled before Read returns, so the held poll reuses it and is the only
+	// one Shutdown waits for. Closed unread, it is pooled only after Close
+	// returns; the poll may dial a spare meanwhile, and Shutdown counts that
+	// unused spare as active (StateNew) for 5 s.
+	_, _ = io.Copy(io.Discard, resp.Body)
 	_ = resp.Body.Close()
 
 	type result struct {
